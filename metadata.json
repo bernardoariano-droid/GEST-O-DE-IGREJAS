@@ -1,0 +1,6 @@
+{
+  "name": "Ecclesia Angola — Gestão Eclesiástica",
+  "description": "Sistema de gestão de igrejas adaptado à realidade angolana para controlo de membros, batismo, dízimos, ofertas, relatórios financeiros mensais, histórico de eventos e escala de obreiros.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
