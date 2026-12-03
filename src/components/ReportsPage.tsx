@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Download, Printer, FileBarChart2, FileText } from 'lucide-react';
+import { Download, Printer, FileBarChart2, FileText, FileDown } from 'lucide-react';
 import { ChurchProfile, FinancialTransaction, Member } from '../types/church';
 import {
   exportToCsv,
@@ -11,6 +11,7 @@ import {
   getMonthKey,
 } from '../utils/formatters';
 import { DocumentHeaderBanner, DocumentFooterNote } from './DocumentHeaderBanner';
+import { BaptismCardModal } from './BaptismCardModal';
 
 interface ReportsPageProps {
   profile: ChurchProfile;
@@ -34,6 +35,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   const [docType, setDocType] = useState<'baptismo' | 'declaracao' | 'transferencia'>('baptismo');
   const [docMemberId, setDocMemberId] = useState<string>(members[0]?.id ?? '');
   const [docDestination, setDocDestination] = useState<string>('Congregação Irmã em Angola');
+  const [baptismCardPreviewOpen, setBaptismCardPreviewOpen] = useState(false);
 
   const resolvedTab: 'financeiro' | 'documentos' =
     activeTab === 'financeiro' && !canViewFinancialReports && canViewDocuments
@@ -283,14 +285,28 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 />
               </div>
             ) : (
-              <div className="flex items-end">
+              <div className="flex flex-wrap items-end gap-2">
+                {docType === 'baptismo' && selectedDocMember && (
+                  <button
+                    type="button"
+                    onClick={() => setBaptismCardPreviewOpen(true)}
+                    className="inline-flex flex-1 items-center justify-center gap-2 rounded-lg bg-[#1666F5] px-4 py-2 text-sm font-medium text-white hover:bg-[#0F54D6] whitespace-nowrap"
+                  >
+                    <FileDown className="h-4 w-4" />
+                    Cartão PDF
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-[#1666F5] px-4 py-2 text-sm font-medium text-white hover:bg-[#0F54D6]"
+                  className={`inline-flex items-center justify-center gap-2 rounded-lg px-4 py-2 text-sm font-medium whitespace-nowrap ${
+                    docType === 'baptismo'
+                      ? 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                      : 'w-full bg-[#1666F5] text-white hover:bg-[#0F54D6]'
+                  }`}
                 >
                   <Printer className="h-4 w-4" />
-                  Imprimir Documento
+                  Imprimir
                 </button>
               </div>
             )}
@@ -397,6 +413,14 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
 
               <DocumentFooterNote profile={profile} />
             </div>
+          )}
+
+          {baptismCardPreviewOpen && selectedDocMember && (
+            <BaptismCardModal
+              member={selectedDocMember}
+              profile={profile}
+              onClose={() => setBaptismCardPreviewOpen(false)}
+            />
           )}
         </div>
       ) : (

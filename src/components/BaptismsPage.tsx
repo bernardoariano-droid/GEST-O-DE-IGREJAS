@@ -8,11 +8,16 @@ import {
   Download,
   BookOpen,
   X,
+  FileDown,
+  CreditCard,
 } from 'lucide-react';
-import { BaptismStatus, Member } from '../types/church';
+import { BaptismStatus, ChurchProfile, Member } from '../types/church';
 import { exportToCsv, formatDateAO } from '../utils/formatters';
+import { exportBaptismCardsBatchPdf } from '../utils/baptismCardPdf';
+import { BaptismCardModal } from './BaptismCardModal';
 
 interface BaptismsPageProps {
+  profile: ChurchProfile;
   members: Member[];
   canManage?: boolean;
   onUpdateMember: (member: Member) => void;
@@ -20,6 +25,7 @@ interface BaptismsPageProps {
 }
 
 export const BaptismsPage: React.FC<BaptismsPageProps> = ({
+  profile,
   members,
   canManage = true,
   onUpdateMember,
@@ -32,6 +38,9 @@ export const BaptismsPage: React.FC<BaptismsPageProps> = ({
   const [baptizeDate, setBaptizeDate] = useState(new Date().toISOString().slice(0, 10));
   const [baptizePlace, setBaptizePlace] = useState('Praia da Samba / Templo Sede');
   const [modalOpen, setModalOpen] = useState(false);
+  const [cardMember, setCardMember] = useState<Member | null>(null);
+  const [exportingBatch, setExportingBatch] = useState(false);
+  const [batchFeedback, setBatchFeedback] = useState<string | null>(null);
 
   const nonBaptizedCandidates = useMemo(
     () => members.filter((m) => m.baptismStatus !== 'Batizado'),
@@ -127,8 +136,34 @@ export const BaptismsPage: React.FC<BaptismsPageProps> = ({
     );
   }
 
+  const baptizedFiltered = useMemo(
+    () => filtered.filter((m) => m.baptismStatus === 'Batizado'),
+    [filtered]
+  );
+
+  async function handleExportBatchPdf() {
+    if (baptizedFiltered.length === 0) return;
+    setExportingBatch(true);
+    setBatchFeedback(null);
+    try {
+      await exportBaptismCardsBatchPdf(baptizedFiltered, profile, {
+        format: 'card_a4',
+      });
+      setBatchFeedback(
+        `${baptizedFiltered.length} ${
+          baptizedFiltered.length === 1
+            ? 'cartão de baptismo exportado'
+            : 'cartões de baptismo exportados'
+        } em PDF.`
+      );
+    } finally {
+      setExportingBatch(false);
+    }
+  }
+
   return (
     <div className="space-y-6">
+      <div className={cardMember ? 'no-print space-y-6' : 'space-y-6'}>
       {/* KPI Strip */}
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div className="rounded-xl border border-slate-200 bg-white p-4">
@@ -203,8 +238,34 @@ export const BaptismsPage: React.FC<BaptismsPageProps> = ({
             <Download className="h-3.5 w-3.5" />
             Exportar CSV
           </button>
+
+          <button
+            type="button"
+            disabled={baptizedFiltered.length === 0 || exportingBatch}
+            onClick={handleExportBatchPdf}
+            title="Exportar cartões de baptismo de todos os membros batizados visíveis em PDF"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1666F5] px-3 py-2 text-xs font-medium text-white hover:bg-[#0F54D6] disabled:opacity-50 whitespace-nowrap shrink-0"
+          >
+            <FileDown className="h-3.5 w-3.5" />
+            {exportingBatch
+              ? 'A gerar PDF...'
+              : `Exportar Cartões PDF (${baptizedFiltered.length})`}
+          </button>
         </div>
       </div>
+
+      {batchFeedback && (
+        <div className="flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800">
+          <span>{batchFeedback}</span>
+          <button
+            type="button"
+            onClick={() => setBatchFeedback(null)}
+            className="text-emerald-700 hover:text-emerald-900"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Table */}
       <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
@@ -217,7 +278,7 @@ export const BaptismsPage: React.FC<BaptismsPageProps> = ({
                 <th className="px-4 py-3">Situação Batismal</th>
                 <th className="px-4 py-3">Data do Baptismo</th>
                 <th className="px-4 py-3">Local / Rio / Igreja</th>
-                {canManage && <th className="px-4 py-3 text-right">Acções</th>}
+                <th className="px-4 py-3 text-right">Acções</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -268,41 +329,49 @@ export const BaptismsPage: React.FC<BaptismsPageProps> = ({
                     <td className="px-4 py-3 text-xs text-slate-600">
                       {m.baptismPlace || '—'}
                     </td>
-                    {canManage && (
-                      <td className="px-4 py-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2">
-                          {m.baptismStatus === 'Não Batizado' && (
-                            <button
-                              type="button"
-                              onClick={() => handleEnrollInClass(m)}
-                              className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100"
-                            >
-                              <BookOpen className="h-3 w-3" />
-                              Inscrever na Classe
-                            </button>
-                          )}
-                          {m.baptismStatus !== 'Batizado' && (
-                            <button
-                              type="button"
-                              onClick={() => openBaptizeForMember(m)}
-                              className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
-                            >
-                              <Droplets className="h-3 w-3" />
-                              Registar Baptismo
-                            </button>
-                          )}
-                          {m.baptismStatus === 'Batizado' && (
-                            <button
-                              type="button"
-                              onClick={() => openBaptizeForMember(m)}
-                              className="text-xs font-medium text-slate-600 hover:text-slate-900 hover:underline"
-                            >
-                              Atualizar registo
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    )}
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-2">
+                        {m.baptismStatus === 'Batizado' && (
+                          <button
+                            type="button"
+                            onClick={() => setCardMember(m)}
+                            className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-[#1666F5] hover:bg-blue-100"
+                          >
+                            <CreditCard className="h-3 w-3" />
+                            Cartão PDF
+                          </button>
+                        )}
+                        {canManage && m.baptismStatus === 'Não Batizado' && (
+                          <button
+                            type="button"
+                            onClick={() => handleEnrollInClass(m)}
+                            className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100"
+                          >
+                            <BookOpen className="h-3 w-3" />
+                            Inscrever na Classe
+                          </button>
+                        )}
+                        {canManage && m.baptismStatus !== 'Batizado' && (
+                          <button
+                            type="button"
+                            onClick={() => openBaptizeForMember(m)}
+                            className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
+                          >
+                            <Droplets className="h-3 w-3" />
+                            Registar Baptismo
+                          </button>
+                        )}
+                        {canManage && m.baptismStatus === 'Batizado' && (
+                          <button
+                            type="button"
+                            onClick={() => openBaptizeForMember(m)}
+                            className="text-xs font-medium text-slate-600 hover:text-slate-900 hover:underline"
+                          >
+                            Atualizar registo
+                          </button>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 ))
               )}
@@ -402,6 +471,15 @@ export const BaptismsPage: React.FC<BaptismsPageProps> = ({
             </form>
           </div>
         </div>
+      )}
+      </div>
+
+      {cardMember && (
+        <BaptismCardModal
+          member={cardMember}
+          profile={profile}
+          onClose={() => setCardMember(null)}
+        />
       )}
     </div>
   );

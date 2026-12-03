@@ -19,6 +19,7 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  FileDown,
 } from 'lucide-react';
 import {
   ANGOLA_PROVINCES,
@@ -41,6 +42,7 @@ import { getUserPrimaryCredential, phonesMatch } from '../utils/credentials';
 import { ORG_ASSIGNABLE_ROLES, getPermissionDefinition } from '../utils/permissions';
 import { DocumentHeaderBanner, DocumentFooterNote } from './DocumentHeaderBanner';
 import { BulkImportMembersModal } from './BulkImportMembersModal';
+import { BaptismCardModal } from './BaptismCardModal';
 
 interface MembersPageProps {
   members: Member[];
@@ -124,6 +126,7 @@ export const MembersPage: React.FC<MembersPageProps> = ({
   const [declarationType, setDeclarationType] = useState<
     'Declaração de Membresia' | 'Declaração de Baptismo' | 'Carta de Transferência'
   >('Declaração de Membresia');
+  const [baptismCardMember, setBaptismCardMember] = useState<Member | null>(null);
 
   // Grant System Access modal
   const [accessModalMember, setAccessModalMember] = useState<Member | null>(null);
@@ -664,6 +667,18 @@ export const MembersPage: React.FC<MembersPageProps> = ({
                               Declaração
                             </button>
                           )}
+                          {(canIssueDeclarations || canManageMembers) &&
+                            member.baptismStatus === 'Batizado' && (
+                              <button
+                                type="button"
+                                onClick={() => setBaptismCardMember(member)}
+                                title="Exportar Cartão de Baptismo em PDF"
+                                className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 text-xs font-medium text-[#1666F5] hover:bg-blue-100"
+                              >
+                                <FileDown className="h-3 w-3" />
+                                Cartão PDF
+                              </button>
+                            )}
                           {canManageMembers && !linkedUser && (
                             <button
                               type="button"
@@ -1459,7 +1474,7 @@ export const MembersPage: React.FC<MembersPageProps> = ({
                 <DocumentFooterNote profile={activeOrg?.profile} />
               </div>
 
-              <div className="no-print flex justify-end gap-2 border-t border-slate-200 pt-4">
+              <div className="no-print flex flex-wrap justify-end gap-2 border-t border-slate-200 pt-4">
                 <button
                   type="button"
                   onClick={() => setDeclarationMember(null)}
@@ -1467,6 +1482,20 @@ export const MembersPage: React.FC<MembersPageProps> = ({
                 >
                   Fechar
                 </button>
+                {declarationMember.baptismStatus === 'Batizado' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const m = declarationMember;
+                      setDeclarationMember(null);
+                      setBaptismCardMember(m);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-4 py-2 text-xs font-medium text-[#1666F5] hover:bg-blue-100"
+                  >
+                    <FileDown className="h-3.5 w-3.5" />
+                    Cartão de Baptismo (PDF)
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -1481,6 +1510,13 @@ export const MembersPage: React.FC<MembersPageProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {baptismCardMember && activeOrg && (
+        <BaptismCardModal
+          member={baptismCardMember}
+          profile={activeOrg.profile}
+          onClose={() => setBaptismCardMember(null)}
+        />
       )}
       {bulkImportOpen && activeOrg && (
         <BulkImportMembersModal

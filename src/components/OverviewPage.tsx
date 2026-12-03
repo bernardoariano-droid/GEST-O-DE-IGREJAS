@@ -10,6 +10,7 @@ import {
   ChevronRight,
   CircleDollarSign,
   CreditCard,
+  FileDown,
   HandHeart,
   Layers,
   MapPin,
@@ -40,6 +41,7 @@ import {
 import { getPermissionDefinition } from '../utils/permissions';
 import { NavSection } from './Sidebar';
 import { ChurchMiniThumb } from './BrandMark';
+import { BaptismCardModal } from './BaptismCardModal';
 
 interface OverviewPageProps {
   profile: ChurchProfile;
@@ -90,6 +92,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   const [periodFilter, setPeriodFilter] = useState<'month' | '6months' | 'all'>('month');
   const [selectedCongregation, setSelectedCongregation] = useState<string>('Todas');
   const [hoveredMonthIdx, setHoveredMonthIdx] = useState<number | null>(null);
+  const [baptismCardOpen, setBaptismCardOpen] = useState(false);
 
   const permDef = useMemo(
     () => getPermissionDefinition(authSession.permissionRole),
@@ -480,6 +483,17 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
                     </span>
                     <span className="font-semibold text-white">Situação: {linkedMember.status}</span>
                   </div>
+
+                  {linkedMember.baptismStatus === 'Batizado' && (
+                    <button
+                      type="button"
+                      onClick={() => setBaptismCardOpen(true)}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/25 bg-white/15 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-white/25"
+                    >
+                      <FileDown className="h-3.5 w-3.5" />
+                      Exportar Cartão de Baptismo (PDF)
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="mt-5 text-sm text-blue-100">
@@ -618,6 +632,14 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             </div>
           </div>
         </div>
+
+        {baptismCardOpen && linkedMember && (
+          <BaptismCardModal
+            member={linkedMember}
+            profile={profile}
+            onClose={() => setBaptismCardOpen(false)}
+          />
+        )}
       </div>
     );
   }

@@ -379,6 +379,7 @@ export default function App() {
 
             {isOrgProfile && activeSection === 'baptisms' && allowedSections.includes('baptisms') && (
               <BaptismsPage
+                profile={data.profile}
                 members={data.members}
                 onUpdateMember={updateMember}
                 openCreateTrigger={baptismTrigger}
