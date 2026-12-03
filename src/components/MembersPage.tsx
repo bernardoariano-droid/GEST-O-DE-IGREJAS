@@ -18,6 +18,7 @@ import {
   Printer,
   Eye,
   EyeOff,
+  FileSpreadsheet,
 } from 'lucide-react';
 import {
   ANGOLA_PROVINCES,
@@ -39,6 +40,7 @@ import { exportToCsv, formatDateAO, generateId } from '../utils/formatters';
 import { getUserPrimaryCredential, phonesMatch } from '../utils/credentials';
 import { ORG_ASSIGNABLE_ROLES, getPermissionDefinition } from '../utils/permissions';
 import { DocumentHeaderBanner, DocumentFooterNote } from './DocumentHeaderBanner';
+import { BulkImportMembersModal } from './BulkImportMembersModal';
 
 interface MembersPageProps {
   members: Member[];
@@ -51,6 +53,7 @@ interface MembersPageProps {
   canIssueDeclarations?: boolean;
   users: SystemUser[];
   onAddMember: (member: Member) => void;
+  onAddMembersBulk: (members: Member[]) => Promise<{ ok: boolean; count: number; error?: string }>;
   onUpdateMember: (member: Member) => void;
   onDeleteMember: (id: string) => void;
   onGrantSystemAccess: (orgId: string, user: SystemUser) => void;
@@ -70,6 +73,7 @@ export const MembersPage: React.FC<MembersPageProps> = ({
   canIssueDeclarations = true,
   users,
   onAddMember,
+  onAddMembersBulk,
   onUpdateMember,
   onDeleteMember,
   onGrantSystemAccess,
@@ -112,6 +116,7 @@ export const MembersPage: React.FC<MembersPageProps> = ({
   const [baptizeDate, setBaptizeDate] = useState(new Date().toISOString().slice(0, 10));
   const [baptizePlace, setBaptizePlace] = useState('Templo Sede');
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   // Declaration Modal (Secretário / Pastor / Admin)
@@ -525,6 +530,17 @@ export const MembersPage: React.FC<MembersPageProps> = ({
             ))}
           </select>
 
+          {canManageMembers && (
+            <button
+              type="button"
+              onClick={() => setBulkImportOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-[#137A3D] hover:bg-emerald-100 whitespace-nowrap shrink-0"
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5" />
+              Importar Excel
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleExportCsv}
@@ -543,14 +559,24 @@ export const MembersPage: React.FC<MembersPageProps> = ({
               Nenhum membro encontrado com os filtros aplicados.
             </p>
             {canManageMembers && (
-              <button
-                type="button"
-                onClick={openCreateModal}
-                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[#1666F5] px-4 py-2 text-xs font-medium text-white hover:bg-[#0F54D6]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Registar Novo Membro
-              </button>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={openCreateModal}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1666F5] px-4 py-2 text-xs font-medium text-white hover:bg-[#0F54D6]"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Registar Novo Membro
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBulkImportOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-2 text-xs font-semibold text-[#137A3D] hover:bg-emerald-100"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  Importar em Massa (Excel)
+                </button>
+              </div>
             )}
           </div>
         ) : (
@@ -589,7 +615,7 @@ export const MembersPage: React.FC<MembersPageProps> = ({
                         )}
                       </td>
                       <td className="px-4 py-3 text-xs text-slate-600">
-                        <p className="font-mono text-slate-800 tabular-nums">{member.phone}</p>
+                        <p className="font-mono text-slate-800 tabular-nums">{member.phone || '—'}</p>
                         <p className="text-slate-500">
                           {member.neighborhood || '—'} · {member.municipality}
                         </p>
@@ -784,11 +810,10 @@ export const MembersPage: React.FC<MembersPageProps> = ({
 
                 <div>
                   <label className="mb-1 block text-xs font-medium text-slate-700">
-                    Telefone (+244)
+                    Telefone (+244) <span className="text-slate-400 font-normal">(opcional)</span>
                   </label>
                   <input
                     type="text"
-                    required
                     value={form.phone}
                     onChange={(e) => setForm({ ...form, phone: e.target.value })}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-sm focus:border-[#1666F5] focus:outline-none"
@@ -1456,6 +1481,20 @@ export const MembersPage: React.FC<MembersPageProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {bulkImportOpen && activeOrg && (
+        <BulkImportMembersModal
+          organization={activeOrg}
+          onClose={() => setBulkImportOpen(false)}
+          onImport={onAddMembersBulk}
+          onSuccess={(importedCount) => {
+            setBulkImportOpen(false);
+            setFeedback(
+              `${importedCount} fiel(éis) importado(s) e sincronizado(s) com sucesso.`
+            );
+            setTimeout(() => setFeedback(null), 5000);
+          }}
+        />
       )}
     </>
   );

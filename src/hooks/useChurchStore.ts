@@ -8,6 +8,7 @@ import {
   ChurchProfile,
   ChurchStoreData,
   Congregation,
+  DEFAULT_ADMINISTRATIVE_HIERARCHY_LEVELS,
   Department,
   EbdClass,
   FinancialTransaction,
@@ -34,7 +35,8 @@ import { isSafeImageSrc } from '../utils/documentHeader';
 import { formatSupabaseError, isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
   hydrateFromSupabase,
-  resolveEmailForCredential,
+  OrgUserProvisionResult,
+  resolveEmailForCredentialRemote,
   subscribeToSupabaseRealtime,
   SupabaseSyncResult,
   syncDeleteCongregation,
@@ -54,6 +56,7 @@ import {
   syncUpsertEbd,
   syncUpsertEvent,
   syncUpsertMember,
+  syncUpsertMembersBatch,
   syncUpsertNotice,
   syncUpsertOrganization,
   syncUpsertOrgUser,
@@ -155,11 +158,52 @@ function makeAuditEntry(
   };
 }
 
+const LEGACY_HIERARCHY_PRESET_SIGNATURES = new Set([
+  'sede|filial',
+  'sede|filial|ponto de pregação',
+  'sede principal|congregação filial|ponto de pregação|célula / núcleo',
+  'sede nacional|sede provincial|congregação|ponto de pregação',
+  'igreja sede|igreja filial|congregação|núcleo familiar',
+  'templo sede|congregação regional|congregação local|ponto de pregação',
+  'diocese|paróquia|capela / comunidade|centro pastoral',
+  'superintendência nacional|distrito / região|congregação local|campo missionário',
+  'convenção nacional|direcção provincial|igreja filiada|congregação',
+  'sede geral|congregação provincial|filial municipal|ponto de pregação',
+]);
+
+function normalizeHierarchyLevels(
+  levels: string[] | undefined,
+  presetLevels: string[]
+): string[] {
+  if (!Array.isArray(levels)) return [...presetLevels];
+  const cleaned = Array.from(new Set(levels.map((l) => String(l).trim()).filter(Boolean)));
+  if (cleaned.length === 0) return [...presetLevels];
+  const signature = cleaned.map((l) => l.toLowerCase()).join('|');
+  if (LEGACY_HIERARCHY_PRESET_SIGNATURES.has(signature)) {
+    return [...presetLevels];
+  }
+  return cleaned;
+}
+
 function normalizeOrg(org: Partial<ChurchStoreData>, fallbackId = 'ORG-001'): ChurchStoreData {
   const orgId = org.id ?? fallbackId;
   const orgType: OrganizationType = org.profile?.organizationType ?? 'Igreja Evangélica';
   const preset = STRUCTURE_PRESETS[orgType] ?? STRUCTURE_PRESETS['Igreja Evangélica'];
-  const structure = org.structure ?? preset;
+  const rawStructure = org.structure ?? preset;
+  const structure: OrganizationStructureConfig = {
+    roles: Array.isArray(rawStructure.roles) && rawStructure.roles.length > 0
+      ? rawStructure.roles
+      : [...preset.roles],
+    memberCategories:
+      Array.isArray(rawStructure.memberCategories) && rawStructure.memberCategories.length > 0
+        ? rawStructure.memberCategories
+        : [...preset.memberCategories],
+    hierarchyLevels: normalizeHierarchyLevels(
+      rawStructure.hierarchyLevels,
+      preset.hierarchyLevels
+    ),
+    workerTerm: rawStructure.workerTerm?.trim() || preset.workerTerm,
+  };
   const defaultChurchRole = structure.roles[0] ?? preset.roles[0] ?? 'Membro';
   const rawUsers = Array.isArray(org.users) ? org.users : [];
   const normalizedUsers: SystemUser[] = rawUsers.map((u) => ({
@@ -327,8 +371,9 @@ export function useChurchStore() {
   }, []);
 
   const hydrateUserFromSupabase = useCallback(
-    async (user: User) => {
+    async (user: User): Promise<{ ok: boolean; error?: string; role?: SystemUserRole }> => {
       setSyncStatus('syncing');
+      setSyncMessage(null);
       const localCache = loadLocalDataCache();
       const res = await hydrateFromSupabase(user, localCache.organizations);
 
@@ -348,11 +393,10 @@ export function useChurchStore() {
             `${hydrated.migratedCount} registo(s) locais preservados e sincronizados com o Supabase.`
           );
         }
-        return;
+        return { ok: true, role: hydrated.session.permissionRole };
       }
 
       if (res.schemaMissing) {
-        // Fallback safely using user metadata + preserved local organizations until SQL schema is executed
         const meta = (user.user_metadata ?? {}) as Record<string, string | undefined>;
         const requestedRole = normalizeSystemRole(meta.role ?? 'Administrador Geral da Organização');
         const safeRole: SystemUserRole =
@@ -377,11 +421,13 @@ export function useChurchStore() {
           res.error ??
             'Autenticado no Supabase Auth. Execute o script supabase/schema.sql no Supabase SQL Editor para concluir a sincronização.'
         );
-        return;
+        return { ok: true, role: permDef.role };
       }
 
+      const errorMsg = res.error ?? 'Erro ao carregar dados do utilizador.';
       setSyncStatus('error');
-      setSyncMessage(res.error ?? 'Erro ao carregar dados do utilizador.');
+      setSyncMessage(errorMsg);
+      return { ok: false, error: errorMsg };
     },
     []
   );
@@ -497,7 +543,7 @@ export function useChurchStore() {
     async (
       identifier: string,
       password: string
-    ): Promise<{ ok: boolean; error?: string; role?: SystemUserRole }> => {
+    ): Promise<{ ok: boolean; error?: string; role?: SystemUserRole; needsEmailConfirmation?: boolean }> => {
       if (!supabase) {
         return { ok: false, error: 'Cliente Supabase não configurado.' };
       }
@@ -510,7 +556,7 @@ export function useChurchStore() {
         return { ok: false, error: passCheck.error };
       }
 
-      const resolvedEmail = resolveEmailForCredential(cleanIdentifier, state.organizations);
+      const resolvedEmail = await resolveEmailForCredentialRemote(cleanIdentifier, state.organizations);
       if (!resolvedEmail) {
         return {
           ok: false,
@@ -528,19 +574,49 @@ export function useChurchStore() {
           password,
         });
         if (error || !authData.user) {
-          return { ok: false, error: formatSupabaseError(error, 'Credenciais inválidas.') };
+          const msg = (error?.message ?? '').toLowerCase();
+          return {
+            ok: false,
+            error: formatSupabaseError(error, 'Credenciais inválidas.'),
+            needsEmailConfirmation: msg.includes('email not confirmed'),
+          };
         }
         setAuthUser(authData.user);
-        await hydrateUserFromSupabase(authData.user);
-        const role = normalizeSystemRole(
-          (authData.user.user_metadata as Record<string, string | undefined>)?.role
-        );
-        return { ok: true, role };
+        const hydrateRes = await hydrateUserFromSupabase(authData.user);
+        if (!hydrateRes.ok) {
+          return {
+            ok: false,
+            error: hydrateRes.error ?? 'Erro ao carregar o perfil do utilizador.',
+          };
+        }
+        return { ok: true, role: hydrateRes.role };
       } catch (err) {
         return { ok: false, error: formatSupabaseError(err) };
       }
     },
     [state.organizations, hydrateUserFromSupabase]
+  );
+
+  const resendConfirmationEmail = useCallback(
+    async (identifier: string): Promise<{ ok: boolean; error?: string }> => {
+      if (!supabase) return { ok: false, error: 'Cliente Supabase não configurado.' };
+      const resolvedEmail = await resolveEmailForCredentialRemote(identifier, state.organizations);
+      const targetEmail = resolvedEmail ?? identifier.trim().toLowerCase();
+      const emailCheck = validateEmail(targetEmail);
+      if (!emailCheck.valid) return { ok: false, error: emailCheck.error };
+      try {
+        const { error } = await supabase.auth.resend({
+          type: 'signup',
+          email: targetEmail,
+          options: { emailRedirectTo: window.location.origin },
+        });
+        if (error) return { ok: false, error: formatSupabaseError(error) };
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: formatSupabaseError(err) };
+      }
+    },
+    [state.organizations]
   );
 
   const registerWithSupabase = useCallback(
@@ -587,7 +663,10 @@ export function useChurchStore() {
         }
         if (signUpData.session && signUpData.user) {
           setAuthUser(signUpData.user);
-          await hydrateUserFromSupabase(signUpData.user);
+          const hydrateRes = await hydrateUserFromSupabase(signUpData.user);
+          if (!hydrateRes.ok) {
+            return { ok: false, error: hydrateRes.error };
+          }
           return { ok: true, needsEmailConfirmation: false };
         }
         return { ok: true, needsEmailConfirmation: true };
@@ -715,7 +794,7 @@ export function useChurchStore() {
         : input.customStructure ?? {
             roles: ['Responsável Geral', 'Secretário(a)', 'Tesoureiro(a)', 'Membro'],
             memberCategories: ['Membro Efetivo', 'Em Preparação', 'Visitante'],
-            hierarchyLevels: ['Sede', 'Filial'],
+            hierarchyLevels: [...DEFAULT_ADMINISTRATIVE_HIERARCHY_LEVELS],
             workerTerm: 'Equipa / Obreiros',
           };
 
@@ -747,7 +826,7 @@ export function useChurchStore() {
           {
             id: generateId('CON'),
             name: sanitizeText(input.congregation, 120) || `${input.name.trim()} — Sede`,
-            type: structure.hierarchyLevels[0] ?? 'Sede',
+            type: structure.hierarchyLevels[0] ?? 'Centro',
             province: input.province,
             municipality: sanitizeText(input.municipality, 100),
             address: sanitizeText(input.address, 250),
@@ -930,11 +1009,27 @@ export function useChurchStore() {
   const updateStructure = useCallback(
     (structure: OrganizationStructureConfig) => {
       if (!authSession.isAuthenticated || authSession.permissionLevel !== 2) return;
-      const updatedOrg: ChurchStoreData = { ...data, structure };
-      updateActiveOrg((org) => ({ ...org, structure }));
+      const cleanHierarchy = Array.from(
+        new Set(structure.hierarchyLevels.map((l) => sanitizeText(l, 80)).filter(Boolean))
+      );
+      const normalizedStructure: OrganizationStructureConfig = {
+        ...structure,
+        hierarchyLevels:
+          cleanHierarchy.length > 0
+            ? cleanHierarchy
+            : [...DEFAULT_ADMINISTRATIVE_HIERARCHY_LEVELS],
+      };
+      const updatedOrg: ChurchStoreData = { ...data, structure: normalizedStructure };
+      updateActiveOrg((org) => ({ ...org, structure: normalizedStructure }));
       syncUpsertOrganization(updatedOrg, authUser?.id).then(handleSyncOutcome);
+      pushAudit(
+        'Atualização da Estrutura Administrativa',
+        updatedOrg.profile.name,
+        `Níveis hierárquicos definidos: ${normalizedStructure.hierarchyLevels.join(', ')}.`,
+        state.activeOrgId
+      );
     },
-    [authSession, data, authUser, updateActiveOrg, handleSyncOutcome]
+    [authSession, data, authUser, state.activeOrgId, updateActiveOrg, handleSyncOutcome, pushAudit]
   );
 
   // ===========================================================================
@@ -953,6 +1048,58 @@ export function useChurchStore() {
       syncUpsertMember(state.activeOrgId, member).then(handleSyncOutcome);
     },
     [authSession.isAuthenticated, state.activeOrgId, updateActiveOrg, handleSyncOutcome]
+  );
+
+  const addMembersBulk = useCallback(
+    async (membersToImport: Member[]): Promise<{ ok: boolean; count: number; error?: string }> => {
+      if (!authSession.isAuthenticated) {
+        return { ok: false, count: 0, error: 'Sessão não autenticada.' };
+      }
+      const perm = getPermissionDefinition(authSession.permissionRole);
+      if (!perm.capabilities.manageMembers) {
+        return { ok: false, count: 0, error: 'O seu perfil não tem permissão para registar fiéis.' };
+      }
+      const validMembers = membersToImport.filter(
+        (m) => validateRequiredText(m.fullName, 'Nome do membro', 2, 150).valid
+      );
+      if (validMembers.length === 0) {
+        return {
+          ok: false,
+          count: 0,
+          error: 'Nenhum fiel válido com o campo Nome preenchido foi encontrado.',
+        };
+      }
+
+      updateActiveOrg((org) => ({ ...org, members: [...validMembers, ...org.members] }));
+      const syncRes = await syncUpsertMembersBatch(state.activeOrgId, validMembers);
+      handleSyncOutcome(syncRes);
+
+      if (!syncRes.ok && !syncRes.schemaMissing) {
+        return {
+          ok: false,
+          count: 0,
+          error: syncRes.error ?? 'Erro ao gravar fiéis no servidor Supabase.',
+        };
+      }
+
+      pushAudit(
+        'Importação em Massa de Fiéis',
+        `${validMembers.length} fiel(éis)`,
+        `Cadastro em massa via modelo Excel na organização ${data.profile.name}.`,
+        state.activeOrgId
+      );
+
+      return { ok: true, count: validMembers.length };
+    },
+    [
+      authSession.isAuthenticated,
+      authSession.permissionRole,
+      state.activeOrgId,
+      data.profile.name,
+      updateActiveOrg,
+      handleSyncOutcome,
+      pushAudit,
+    ]
   );
 
   const updateMember = useCallback(
@@ -1289,8 +1436,13 @@ export function useChurchStore() {
   // ===========================================================================
 
   const addUserToOrganization = useCallback(
-    (orgId: string, user: SystemUser) => {
-      if (!authSession.isAuthenticated || authSession.permissionLevel !== 2) return;
+    async (
+      orgId: string,
+      user: SystemUser
+    ): Promise<SupabaseSyncResult<OrgUserProvisionResult>> => {
+      if (!authSession.isAuthenticated || authSession.permissionLevel !== 2) {
+        return { ok: false, error: 'Apenas o Administrador Geral da Organização pode gerir utilizadores.' };
+      }
       const sanitized: SystemUser = {
         ...user,
         organizationId: orgId,
@@ -1302,20 +1454,47 @@ export function useChurchStore() {
           o.id === orgId ? { ...o, users: [sanitized, ...o.users] } : o
         ),
       }));
-      syncUpsertOrgUser(orgId, user).then(handleSyncOutcome);
       pushAudit(
         'Cadastro de Utilizador',
         sanitized.fullName,
         `Unidade: ${sanitized.congregation} · Perfil: ${sanitized.role}`,
         orgId
       );
+      const res = await syncUpsertOrgUser(orgId, user);
+      handleSyncOutcome(res);
+      const createdAuthId = res.data?.authUserId;
+      if (createdAuthId) {
+        setState((prev) => ({
+          ...prev,
+          organizations: prev.organizations.map((o) =>
+            o.id === orgId
+              ? {
+                  ...o,
+                  users: o.users.map((u) =>
+                    u.id === sanitized.id ? { ...u, authUserId: createdAuthId } : u
+                  ),
+                }
+              : o
+          ),
+        }));
+      }
+      if (res.data?.authMessage && res.data.authStatus !== 'created') {
+        setSyncMessage(res.data.authMessage);
+      }
+      return res;
     },
     [authSession, handleSyncOutcome, pushAudit]
   );
 
   const updateUserInOrganization = useCallback(
-    (targetOrgId: string, updated: SystemUser, previousOrgId?: string) => {
-      if (!authSession.isAuthenticated || authSession.permissionLevel !== 2) return;
+    async (
+      targetOrgId: string,
+      updated: SystemUser,
+      previousOrgId?: string
+    ): Promise<SupabaseSyncResult<OrgUserProvisionResult>> => {
+      if (!authSession.isAuthenticated || authSession.permissionLevel !== 2) {
+        return { ok: false, error: 'Apenas o Administrador Geral da Organização pode gerir utilizadores.' };
+      }
       const sanitized: SystemUser = {
         ...updated,
         organizationId: targetOrgId,
@@ -1339,7 +1518,28 @@ export function useChurchStore() {
           return org;
         }),
       }));
-      syncUpsertOrgUser(targetOrgId, updated).then(handleSyncOutcome);
+      const res = await syncUpsertOrgUser(targetOrgId, updated);
+      handleSyncOutcome(res);
+      const linkedAuthId = res.data?.authUserId;
+      if (linkedAuthId) {
+        setState((prev) => ({
+          ...prev,
+          organizations: prev.organizations.map((o) =>
+            o.id === targetOrgId
+              ? {
+                  ...o,
+                  users: o.users.map((u) =>
+                    u.id === sanitized.id ? { ...u, authUserId: linkedAuthId } : u
+                  ),
+                }
+              : o
+          ),
+        }));
+      }
+      if (res.data?.authMessage && res.data.authStatus !== 'created') {
+        setSyncMessage(res.data.authMessage);
+      }
+      return res;
     },
     [authSession, handleSyncOutcome]
   );
@@ -1417,6 +1617,7 @@ export function useChurchStore() {
     auditLogs: state.auditLogs,
     supportTickets: state.supportTickets ?? INITIAL_SUPPORT_TICKETS,
     loginWithCredentials,
+    resendConfirmationEmail,
     registerWithSupabase,
     requestPasswordReset,
     completePasswordRecovery,
@@ -1434,6 +1635,7 @@ export function useChurchStore() {
     updateProfile,
     updateStructure,
     addMember,
+    addMembersBulk,
     updateMember,
     deleteMember,
     addTransaction,

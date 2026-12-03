@@ -1,4 +1,4 @@
-import { SystemUserRole } from '../types/church';
+import { SystemUserRole, UserAccessPermissions } from '../types/church';
 import { NavSection } from '../components/Sidebar';
 
 export interface PermissionLevelDefinition {
@@ -431,6 +431,85 @@ export const ORG_ASSIGNABLE_ROLES: PermissionLevelDefinition[] = PERMISSION_LEVE
   (p) => p.level >= 2
 );
 
+export const ORG_ACCESS_SECTION_OPTIONS: { id: NavSection; label: string }[] = [
+  { id: 'overview', label: 'Painel Geral' },
+  { id: 'members', label: 'Fiéis / Membros' },
+  { id: 'baptisms', label: 'Baptismos' },
+  { id: 'roles', label: 'Cargos & Escalas' },
+  { id: 'congregations', label: 'Congregações & Filiais' },
+  { id: 'departments', label: 'Departamentos & EBD' },
+  { id: 'events', label: 'Cultos & Eventos' },
+  { id: 'pastoral', label: 'Ação Pastoral' },
+  { id: 'finance', label: 'Finanças & Dízimos' },
+  { id: 'reports', label: 'Relatórios & Documentos' },
+  { id: 'communications', label: 'Comunicados' },
+];
+
+const VALID_ORG_SECTION_SET = new Set<NavSection>([
+  'overview',
+  'members',
+  'baptisms',
+  'roles',
+  'congregations',
+  'departments',
+  'events',
+  'pastoral',
+  'finance',
+  'reports',
+  'communications',
+  'settings',
+]);
+
+export function suggestRoleForHierarchyLevel(hierarchyLevel?: string): SystemUserRole {
+  const norm = (hierarchyLevel ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  if (norm.includes('nacional') || norm.includes('convenc') || norm.includes('geral')) {
+    return 'Presidente / Líder Nacional';
+  }
+  if (norm.includes('subcentro')) {
+    return 'Administrador Municipal';
+  }
+  if (
+    norm.includes('centro') ||
+    norm.includes('provinc') ||
+    norm.includes('diocese') ||
+    norm.includes('regi') ||
+    norm.includes('associac')
+  ) {
+    return 'Administrador Provincial';
+  }
+  if (
+    norm.includes('municip') ||
+    norm.includes('distrit') ||
+    norm.includes('campo') ||
+    norm.includes('paroqu')
+  ) {
+    return 'Administrador Municipal';
+  }
+  if (norm.includes('subcongreg') || norm.includes('congreg')) {
+    return 'Pastor / Dirigente Local';
+  }
+  if (norm.includes('sede') && !norm.includes('sub')) {
+    return 'Pastor / Dirigente Local';
+  }
+  if (
+    norm.includes('filial') ||
+    norm.includes('igreja') ||
+    norm.includes('templo') ||
+    norm.includes('capela') ||
+    norm.includes('ponto') ||
+    norm.includes('celula') ||
+    norm.includes('nucleo') ||
+    norm.includes('outro')
+  ) {
+    return 'Pastor / Dirigente Local';
+  }
+  return 'Pastor / Dirigente Local';
+}
+
 export function normalizeSystemRole(raw?: string): SystemUserRole {
   if (!raw) return 'Membro';
   const exact = PERMISSION_LEVELS.find((p) => p.role === raw);
@@ -460,11 +539,78 @@ export function getPermissionDefinition(role?: string): PermissionLevelDefinitio
   );
 }
 
+export function buildDefaultCustomPermissions(role: SystemUserRole): UserAccessPermissions {
+  const def = getPermissionDefinition(role);
+  return {
+    allowedSections: [...def.allowedSections.filter((s) => s !== 'super_admin' && s !== 'settings')],
+    manageMembers: def.capabilities.manageMembers,
+    readMembers: def.capabilities.readMembers,
+    issueDeclarations: def.capabilities.issueDeclarations,
+    manageBaptisms: def.capabilities.manageBaptisms,
+    manageFinance: def.capabilities.manageFinance,
+    readReports: def.capabilities.readReports,
+    manageCongregations: def.capabilities.manageCongregations,
+    manageDepartments: def.capabilities.manageDepartments,
+    manageEbd: def.capabilities.manageEbd,
+    managePastoral: def.capabilities.managePastoral,
+    manageEvents: def.capabilities.manageEvents,
+    manageCommunications: def.capabilities.manageCommunications,
+  };
+}
+
+export function resolveEffectivePermissions(
+  role: SystemUserRole,
+  customPermissions?: UserAccessPermissions
+): PermissionLevelDefinition {
+  const base = getPermissionDefinition(role);
+  if (base.level === 1 || !customPermissions) {
+    return base;
+  }
+
+  const sanitizedSections = Array.isArray(customPermissions.allowedSections)
+    ? customPermissions.allowedSections.filter((s): s is NavSection =>
+        VALID_ORG_SECTION_SET.has(s as NavSection)
+      )
+    : base.allowedSections;
+
+  const finalSections: NavSection[] =
+    base.level === 2 && !sanitizedSections.includes('settings')
+      ? [...sanitizedSections, 'settings']
+      : sanitizedSections.length > 0
+        ? sanitizedSections
+        : ['overview'];
+
+  return {
+    ...base,
+    allowedSections: finalSections,
+    capabilities: {
+      ...base.capabilities,
+      manageMembers: customPermissions.manageMembers ?? base.capabilities.manageMembers,
+      readMembers:
+        customPermissions.readMembers ??
+        (customPermissions.manageMembers || base.capabilities.readMembers),
+      issueDeclarations: customPermissions.issueDeclarations ?? base.capabilities.issueDeclarations,
+      manageBaptisms: customPermissions.manageBaptisms ?? base.capabilities.manageBaptisms,
+      manageFinance: customPermissions.manageFinance ?? base.capabilities.manageFinance,
+      readReports: customPermissions.readReports ?? base.capabilities.readReports,
+      manageCongregations:
+        customPermissions.manageCongregations ?? base.capabilities.manageCongregations,
+      manageDepartments: customPermissions.manageDepartments ?? base.capabilities.manageDepartments,
+      manageEbd: customPermissions.manageEbd ?? base.capabilities.manageEbd,
+      managePastoral: customPermissions.managePastoral ?? base.capabilities.managePastoral,
+      manageEvents: customPermissions.manageEvents ?? base.capabilities.manageEvents,
+      manageCommunications:
+        customPermissions.manageCommunications ?? base.capabilities.manageCommunications,
+    },
+  };
+}
+
 export function getAllowedNavSections(
   role: SystemUserRole,
-  _supportAccessGranted = false
+  _supportAccessGranted = false,
+  customPermissions?: UserAccessPermissions
 ): NavSection[] {
-  const def = getPermissionDefinition(role);
+  const def = resolveEffectivePermissions(role, customPermissions);
   if (def.level === 1) {
     return ['super_admin'];
   }

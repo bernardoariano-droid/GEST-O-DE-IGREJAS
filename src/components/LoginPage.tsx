@@ -25,10 +25,16 @@ import { SystemUserRole } from '../types/church';
 
 interface LoginPageProps {
   passwordRecoveryMode?: boolean;
+  externalError?: string | null;
   onLogin: (
     identifier: string,
     password: string
-  ) => Promise<{ ok: boolean; error?: string; role?: SystemUserRole }>;
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    role?: SystemUserRole;
+    needsEmailConfirmation?: boolean;
+  }>;
   onRegister: (input: {
     fullName: string;
     organizationName: string;
@@ -36,6 +42,7 @@ interface LoginPageProps {
     phone?: string;
     password: string;
   }) => Promise<{ ok: boolean; error?: string; needsEmailConfirmation?: boolean }>;
+  onResendConfirmation?: (identifier: string) => Promise<{ ok: boolean; error?: string }>;
   onRequestPasswordReset: (email: string) => Promise<{ ok: boolean; error?: string }>;
   onCompletePasswordRecovery: (newPassword: string) => Promise<{ ok: boolean; error?: string }>;
   onGoogleLogin: () => Promise<{ ok: boolean; error?: string }>;
@@ -238,8 +245,10 @@ type AuthViewMode = 'login' | 'register' | 'forgot' | 'recovery';
 
 export const LoginPage: React.FC<LoginPageProps> = ({
   passwordRecoveryMode = false,
+  externalError = null,
   onLogin,
   onRegister,
+  onResendConfirmation,
   onRequestPasswordReset,
   onCompletePasswordRecovery,
   onGoogleLogin,
@@ -255,6 +264,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   const [rememberMe, setRememberMe] = useState(true);
   const [language, setLanguage] = useState<'Português' | 'English'>('Português');
   const [submitting, setSubmitting] = useState(false);
+  const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -266,20 +276,46 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     }
   }, [passwordRecoveryMode]);
 
+  useEffect(() => {
+    if (externalError) {
+      setError(externalError);
+    }
+  }, [externalError]);
+
   const switchMode = (next: AuthViewMode) => {
     setMode(next);
     setError(null);
     setSuccessMsg(null);
+    setNeedsConfirmation(false);
   };
 
   const handleSubmitLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSuccessMsg(null);
+    setNeedsConfirmation(false);
     setSubmitting(true);
     try {
       const res = await onLogin(identifier, password);
       if (!res.ok && res.error) {
+        setError(res.error);
+        setNeedsConfirmation(Boolean(res.needsEmailConfirmation));
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleResendEmail = async () => {
+    if (!onResendConfirmation) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const res = await onResendConfirmation(identifier);
+      if (res.ok) {
+        setSuccessMsg('Reenviámos o e-mail de confirmação. Verifique a caixa de entrada e spam.');
+        setNeedsConfirmation(false);
+      } else if (res.error) {
         setError(res.error);
       }
     } finally {
@@ -548,9 +584,21 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             </div>
 
             {error && (
-              <div className="mt-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
-                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{error}</span>
+              <div className="mt-4 space-y-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
+                <div className="flex items-start gap-2">
+                  <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>{error}</span>
+                </div>
+                {needsConfirmation && onResendConfirmation && (
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={handleResendEmail}
+                    className="ml-6 inline-flex items-center rounded-lg bg-white px-2.5 py-1 text-[11px] font-semibold text-red-700 border border-red-200 hover:bg-red-100/60"
+                  >
+                    Reenviar e-mail de confirmação
+                  </button>
+                )}
               </div>
             )}
 

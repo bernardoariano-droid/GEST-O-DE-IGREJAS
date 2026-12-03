@@ -18,6 +18,7 @@ import {
   SupportTicket,
   SystemUser,
   SystemUserRole,
+  UserAccessPermissions,
   WorkerSchedule,
 } from '../types/church';
 import {
@@ -27,7 +28,11 @@ import {
   supabase,
 } from '../lib/supabase';
 import { getUserPrimaryCredential } from '../utils/credentials';
-import { getPermissionDefinition, normalizeSystemRole } from '../utils/permissions';
+import {
+  getPermissionDefinition,
+  normalizeSystemRole,
+  resolveEffectivePermissions,
+} from '../utils/permissions';
 import { isSafeImageSrc } from '../utils/documentHeader';
 
 export interface SupabaseSyncResult<T = void> {
@@ -83,6 +88,7 @@ interface DbUserProfileRow {
   municipality_scope?: string | null;
   department_scope?: string | null;
   member_id?: string | null;
+  custom_permissions?: UserAccessPermissions | null;
   status: string;
   last_access?: string | null;
 }
@@ -440,13 +446,41 @@ function mapDbToNotice(r: Record<string, unknown>): ChurchNotice {
   };
 }
 
-function mapOrgUserToDb(orgId: string, u: SystemUser) {
+const INTERNAL_AUTH_DOMAIN = 'auth.eclesiagest.ao';
+
+export function isInternalAuthEmail(email?: string | null): boolean {
+  return Boolean(email && email.trim().toLowerCase().endsWith(`@${INTERNAL_AUTH_DOMAIN}`));
+}
+
+export function buildAuthEmailForUser(
+  u: Pick<SystemUser, 'email' | 'username' | 'phone'>
+): string | null {
+  const rawEmail = u.email?.trim().toLowerCase();
+  if (rawEmail && !isInternalAuthEmail(rawEmail)) return rawEmail;
+
+  const cleanUsername = u.username
+    ?.trim()
+    .replace(/^@/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '');
+  if (cleanUsername && cleanUsername.length >= 2) {
+    return `u.${cleanUsername}@${INTERNAL_AUTH_DOMAIN}`;
+  }
+
+  const phoneDigits = (u.phone ?? '').replace(/\D+/g, '');
+  if (phoneDigits.length >= 6) {
+    return `tel.${phoneDigits}@${INTERNAL_AUTH_DOMAIN}`;
+  }
+  return null;
+}
+
+function mapOrgUserToDb(orgId: string, u: SystemUser, includeCustomPermissions = true) {
   // Never store plaintext password inside organization_users table
   return {
     id: u.id,
     organization_id: orgId,
     full_name: u.fullName,
-    email: u.email ?? null,
+    email: buildAuthEmailForUser(u),
     username: u.username ?? null,
     phone: u.phone ?? null,
     role: u.role,
@@ -456,17 +490,20 @@ function mapOrgUserToDb(orgId: string, u: SystemUser) {
     municipality_scope: u.municipalityScope ?? null,
     department_scope: u.departmentScope ?? null,
     member_id: u.memberId ?? null,
+    ...(includeCustomPermissions ? { custom_permissions: u.customPermissions ?? null } : {}),
     status: u.status,
     last_access: u.lastAccess,
   };
 }
 
 function mapDbToOrgUser(r: Record<string, unknown>): SystemUser {
+  const rawEmail = r.email ? String(r.email).trim() : '';
   return {
     id: String(r.id),
+    authUserId: r.auth_user_id ? String(r.auth_user_id) : undefined,
     organizationId: r.organization_id ? String(r.organization_id) : undefined,
     fullName: String(r.full_name ?? ''),
-    email: r.email ? String(r.email) : undefined,
+    email: rawEmail && !isInternalAuthEmail(rawEmail) ? rawEmail : undefined,
     username: r.username ? String(r.username) : undefined,
     phone: r.phone ? String(r.phone) : undefined,
     role: normalizeSystemRole(String(r.role ?? 'Membro')),
@@ -476,6 +513,10 @@ function mapDbToOrgUser(r: Record<string, unknown>): SystemUser {
     municipalityScope: r.municipality_scope ? String(r.municipality_scope) : undefined,
     departmentScope: r.department_scope ? String(r.department_scope) : undefined,
     memberId: r.member_id ? String(r.member_id) : undefined,
+    customPermissions:
+      r.custom_permissions && typeof r.custom_permissions === 'object'
+        ? (r.custom_permissions as UserAccessPermissions)
+        : undefined,
     status: (r.status as SystemUser['status']) ?? 'Ativo',
     lastAccess: String(r.last_access ?? ''),
   };
@@ -539,7 +580,7 @@ export async function hydrateFromSupabase(
 
   try {
     // 1. Fetch user_profiles row for auth.uid()
-    const { data: profileRow, error: profileErr } = await supabase
+    const { data: initialProfileRow, error: profileErr } = await supabase
       .from('user_profiles')
       .select('*')
       .eq('id', authUser.id)
@@ -553,25 +594,69 @@ export async function hydrateFromSupabase(
       };
     }
 
-    let userProfile = profileRow as DbUserProfileRow | null;
+    let userProfile = initialProfileRow as DbUserProfileRow | null;
     const meta = (authUser.user_metadata ?? {}) as Record<string, string | undefined>;
     const today = new Date().toISOString().slice(0, 10);
 
-    // 2. If user_profiles row does not exist yet, create it safely (never escalate to Super Admin)
+    // 1b. If user_profiles is missing OR lacks an organization_id, try linking automatically
+    // against organization_users via the SECURITY DEFINER RPC sync_my_org_profile()
+    if (
+      !userProfile ||
+      (!userProfile.organization_id &&
+        normalizeSystemRole(userProfile.role) !== 'Super Administrador da Plataforma')
+    ) {
+      try {
+        const { data: syncedOk } = await supabase.rpc('sync_my_org_profile');
+        if (syncedOk) {
+          const { data: refreshedRow } = await supabase
+            .from('user_profiles')
+            .select('*')
+            .eq('id', authUser.id)
+            .maybeSingle();
+          if (refreshedRow) {
+            userProfile = refreshedRow as DbUserProfileRow;
+          }
+        }
+      } catch {
+        // RPC may not exist yet on older schema installations
+      }
+    }
+
+    // 2. If user_profiles row STILL does not exist yet, create it safely (never escalate to Super Admin)
     if (!userProfile) {
-      const requestedRole = normalizeSystemRole(meta.role ?? 'Administrador Geral da Organização');
+      const authEmailLower = (authUser.email ?? '').trim().toLowerCase();
+      // Check if an org user record in local cache matches this authenticated email
+      let matchedLocalUser: SystemUser | undefined;
+      let matchedLocalOrgId: string | undefined;
+      for (const lo of localOrgs) {
+        const found = lo.users.find((u) => {
+          const candidate = buildAuthEmailForUser(u);
+          return Boolean(candidate && authEmailLower && candidate === authEmailLower);
+        });
+        if (found) {
+          matchedLocalUser = found;
+          matchedLocalOrgId = lo.id;
+          break;
+        }
+      }
+
+      const requestedRole = normalizeSystemRole(
+        matchedLocalUser?.role ?? meta.role ?? 'Administrador Geral da Organização'
+      );
       const safeRole: SystemUserRole =
         requestedRole === 'Super Administrador da Plataforma' ? 'Membro' : requestedRole;
 
+      const metaOrgId = meta.organization_id?.trim() || matchedLocalOrgId;
       const defaultLocalOrg = localOrgs[0];
-      const newOrgId = defaultLocalOrg?.id || `ORG-${authUser.id.slice(0, 8).toUpperCase()}`;
+      const uniqueOrgId =
+        metaOrgId || `ORG-${authUser.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
 
-      // Ensure organization exists first if user is Administrador Geral
-      if (safeRole === 'Administrador Geral da Organização') {
+      // Ensure a unique organization owned by this user exists if they are Administrador Geral
+      if (safeRole === 'Administrador Geral da Organização' && !metaOrgId) {
         const seedOrg: ChurchStoreData = defaultLocalOrg
           ? {
               ...defaultLocalOrg,
-              id: newOrgId,
+              id: uniqueOrgId,
               profile: {
                 ...defaultLocalOrg.profile,
                 name: meta.organization_name?.trim() || defaultLocalOrg.profile.name,
@@ -579,7 +664,7 @@ export async function hydrateFromSupabase(
               },
             }
           : {
-              id: newOrgId,
+              id: uniqueOrgId,
               profile: {
                 name: meta.organization_name?.trim() || 'Minha Igreja',
                 organizationType: 'Igreja Evangélica',
@@ -608,31 +693,74 @@ export async function hydrateFromSupabase(
               users: [],
             };
 
-        await supabase
+        const { error: orgCreateErr } = await supabase
           .from('organizations')
           .upsert(mapOrgToDbRow(seedOrg, authUser.id), { onConflict: 'id' });
+        if (orgCreateErr) {
+          return {
+            ok: false,
+            error: formatSupabaseError(orgCreateErr),
+            schemaMissing: isSchemaMissingError(orgCreateErr),
+          };
+        }
       }
 
-      const newProfilePayload = {
+      const assignedOrgId =
+        metaOrgId ?? (safeRole === 'Administrador Geral da Organização' ? uniqueOrgId : null);
+
+      const newProfilePayload: Record<string, unknown> = {
         id: authUser.id,
-        organization_id: safeRole === 'Administrador Geral da Organização' ? newOrgId : null,
+        organization_id: assignedOrgId,
         full_name:
+          matchedLocalUser?.fullName ||
           meta.full_name?.trim() ||
           authUser.email?.split('@')[0] ||
           'Utilizador',
         email: authUser.email ?? '',
-        phone: meta.phone?.trim() || null,
+        username: matchedLocalUser?.username ?? null,
+        phone: matchedLocalUser?.phone ?? (meta.phone?.trim() || null),
         role: safeRole,
-        congregation: meta.congregation?.trim() || 'Sede Principal',
+        church_role: matchedLocalUser?.churchRole ?? (meta.church_role?.trim() || null),
+        congregation:
+          matchedLocalUser?.congregation ?? (meta.congregation?.trim() || 'Sede Principal'),
+        custom_permissions: matchedLocalUser?.customPermissions ?? null,
         status: 'Ativo',
         last_access: today,
       };
 
-      const { data: insertedProfile, error: insErr } = await supabase
+      let { data: insertedProfile, error: insErr } = await supabase
         .from('user_profiles')
         .upsert(newProfilePayload, { onConflict: 'id' })
         .select('*')
         .single();
+
+      // Graceful fallback if remote user_profiles table doesn't have newer columns yet
+      if (
+        insErr &&
+        ((insErr as { code?: string }).code === 'PGRST204' ||
+          (insErr as { code?: string }).code === '42703')
+      ) {
+        const retry = await supabase
+          .from('user_profiles')
+          .upsert(
+            {
+              id: authUser.id,
+              organization_id: assignedOrgId,
+              full_name: newProfilePayload.full_name,
+              email: newProfilePayload.email,
+              phone: newProfilePayload.phone,
+              role: safeRole,
+              congregation: newProfilePayload.congregation,
+              status: 'Ativo',
+              last_access: today,
+            },
+            { onConflict: 'id' }
+          )
+          .select('*')
+          .single();
+        insertedProfile = retry.data;
+        insErr = retry.error;
+      }
 
       if (insErr) {
         return {
@@ -651,7 +779,10 @@ export async function hydrateFromSupabase(
       };
     }
 
-    const permDef = getPermissionDefinition(userProfile.role);
+    const permDef = resolveEffectivePermissions(
+      normalizeSystemRole(userProfile.role),
+      userProfile.custom_permissions ?? undefined
+    );
     const session: AuthenticatedSession = {
       isAuthenticated: true,
       userId: userProfile.id,
@@ -667,6 +798,7 @@ export async function hydrateFromSupabase(
       municipalityScope: userProfile.municipality_scope ?? undefined,
       departmentScope: userProfile.department_scope ?? undefined,
       memberId: userProfile.member_id ?? undefined,
+      customPermissions: userProfile.custom_permissions ?? undefined,
     };
 
     const sessionMode: SessionMode = permDef.level === 1 ? 'super_admin' : 'org_admin';
@@ -722,19 +854,71 @@ export async function hydrateFromSupabase(
     // 4. Organization User (Níveis 2..11): strictly scoped to userProfile.organization_id
     let orgId = userProfile.organization_id;
 
-    // If user is Org Admin without an assigned org yet, bootstrap with local org or a fresh org
+    // If user is Org Admin without an assigned org yet, create a unique org owned by this user
     if (!orgId) {
       const fallbackOrg = localOrgs[0];
-      orgId = fallbackOrg?.id ?? `ORG-${authUser.id.slice(0, 8).toUpperCase()}`;
-      if (fallbackOrg) {
-        await supabase
-          .from('organizations')
-          .upsert(mapOrgToDbRow(fallbackOrg, authUser.id), { onConflict: 'id' });
+      orgId = `ORG-${authUser.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+      const orgToCreate: ChurchStoreData = fallbackOrg
+        ? {
+            ...fallbackOrg,
+            id: orgId,
+            profile: {
+              ...fallbackOrg.profile,
+              name: meta.organization_name?.trim() || fallbackOrg.profile.name,
+              pastorName: userProfile.full_name || fallbackOrg.profile.pastorName,
+            },
+          }
+        : {
+            id: orgId,
+            profile: {
+              name: meta.organization_name?.trim() || 'Minha Igreja',
+              organizationType: 'Igreja Evangélica',
+              congregation: userProfile.congregation || 'Sede Principal',
+              province: 'Luanda',
+              municipality: 'Luanda',
+              address: '',
+              pastorName: userProfile.full_name || 'Administrador',
+              phone: userProfile.phone || '',
+              accountStatus: 'Ativa',
+              subscriptionPlan: 'Essencial',
+              subscriptionStatus: 'Ativa',
+              supportAccessGranted: false,
+              createdAt: today,
+            },
+            structure: STRUCTURE_PRESETS['Igreja Evangélica'],
+            members: [],
+            transactions: [],
+            events: [],
+            schedules: [],
+            congregations: [],
+            departments: [],
+            ebdClasses: [],
+            pastoralVisits: [],
+            notices: [],
+            users: [],
+          };
+
+      const { error: upsertOrgErr } = await supabase
+        .from('organizations')
+        .upsert(mapOrgToDbRow(orgToCreate, authUser.id), { onConflict: 'id' });
+      if (upsertOrgErr) {
+        return {
+          ok: false,
+          error: formatSupabaseError(upsertOrgErr),
+          schemaMissing: isSchemaMissingError(upsertOrgErr),
+        };
       }
-      await supabase
+      const { error: linkErr } = await supabase
         .from('user_profiles')
         .update({ organization_id: orgId, last_access: today })
         .eq('id', authUser.id);
+      if (linkErr) {
+        return {
+          ok: false,
+          error: formatSupabaseError(linkErr),
+          schemaMissing: isSchemaMissingError(linkErr),
+        };
+      }
     } else {
       await supabase
         .from('user_profiles')
@@ -760,11 +944,18 @@ export async function hydrateFromSupabase(
     const localMatchingOrg = localOrgs.find((o) => o.id === orgId) ?? localOrgs[0];
 
     if (!orgDataRow && localMatchingOrg) {
-      await supabase
+      const { error: retryUpsertErr } = await supabase
         .from('organizations')
         .upsert(mapOrgToDbRow({ ...localMatchingOrg, id: orgId }, authUser.id), {
           onConflict: 'id',
         });
+      if (retryUpsertErr) {
+        return {
+          ok: false,
+          error: formatSupabaseError(retryUpsertErr),
+          schemaMissing: isSchemaMissingError(retryUpsertErr),
+        };
+      }
       const retry = await supabase.from('organizations').select('*').eq('id', orgId).maybeSingle();
       orgDataRow = retry.data as DbOrganizationRow | null;
     }
@@ -786,11 +977,12 @@ export async function hydrateFromSupabase(
 
     const caps = permDef.capabilities;
     const canSeeFinance = caps.manageFinance || permDef.level === 3;
-    const canSeeMembers = caps.readMembers || permDef.level === 11;
-    const canSeeCongregations = [2, 3, 4, 5].includes(permDef.level);
-    const canSeeDepartments = [2, 3, 6, 9, 10].includes(permDef.level);
-    const canSeeSchedules = [2, 6, 7, 9].includes(permDef.level);
-    const canSeePastoral = [2, 6].includes(permDef.level);
+    const canSeeMembers = caps.readMembers || caps.manageMembers || permDef.level === 11;
+    const canSeeCongregations = caps.manageCongregations || [2, 3, 4, 5].includes(permDef.level);
+    const canSeeDepartments =
+      caps.manageDepartments || caps.manageEbd || [2, 3, 6, 9, 10].includes(permDef.level);
+    const canSeeSchedules = caps.manageDepartments || caps.manageMembers || [2, 6, 7, 9].includes(permDef.level);
+    const canSeePastoral = caps.managePastoral || [2, 6].includes(permDef.level);
 
     // Fetch ONLY authorized tables for this profile (respects RLS)
     const [
@@ -1094,6 +1286,26 @@ export async function syncUpsertMember(orgId: string, member: Member) {
   return execMutation(supabase.from('members').upsert(mapMemberToDb(orgId, member), { onConflict: 'id' }));
 }
 
+export async function syncUpsertMembersBatch(
+  orgId: string,
+  members: Member[]
+): Promise<SupabaseSyncResult> {
+  if (!supabase) return { ok: false, error: 'Supabase não configurado.' };
+  if (members.length === 0) return { ok: true };
+  const chunkSize = 200;
+  for (let i = 0; i < members.length; i += chunkSize) {
+    const chunk = members.slice(i, i + chunkSize);
+    const res = await execMutation(
+      supabase.from('members').upsert(
+        chunk.map((m) => mapMemberToDb(orgId, m)),
+        { onConflict: 'id' }
+      )
+    );
+    if (!res.ok) return res;
+  }
+  return { ok: true };
+}
+
 export async function syncDeleteMember(id: string) {
   if (!supabase) return { ok: false, error: 'Supabase não configurado.' };
   return execMutation(supabase.from('members').delete().eq('id', id));
@@ -1195,32 +1407,222 @@ export async function syncDeleteNotice(id: string) {
   return execMutation(supabase.from('church_notices').delete().eq('id', id));
 }
 
-export async function syncUpsertOrgUser(orgId: string, user: SystemUser) {
-  if (!supabase) return { ok: false, error: 'Supabase não configurado.' };
-  const res = await execMutation(
-    supabase.from('organization_users').upsert(mapOrgUserToDb(orgId, user), { onConflict: 'id' })
-  );
+export interface OrgUserProvisionResult {
+  authUserId?: string;
+  authStatus: 'created' | 'confirmation_required' | 'already_exists' | 'skipped' | 'error';
+  authMessage?: string;
+}
 
-  // If the admin set an email and password for this new user, also provision a Supabase Auth login
-  // using an ephemeral non-persisting client so the current admin session is never interrupted.
-  if (res.ok && user.email?.trim() && user.password && user.password.length >= 6) {
-    const ephemeral = createEphemeralAuthClient();
-    if (ephemeral) {
-      await ephemeral.auth.signUp({
-        email: user.email.trim().toLowerCase(),
-        password: user.password,
-        options: {
-          data: {
-            full_name: user.fullName,
-            phone: user.phone ?? '',
-            role: user.role,
-            congregation: user.congregation,
-          },
-        },
-      });
-    }
+export async function syncUpsertOrgUser(
+  orgId: string,
+  user: SystemUser
+): Promise<SupabaseSyncResult<OrgUserProvisionResult>> {
+  if (!supabase) return { ok: false, error: 'Supabase não configurado.' };
+  let { error } = await supabase
+    .from('organization_users')
+    .upsert(mapOrgUserToDb(orgId, user, true), { onConflict: 'id' });
+
+  // Graceful fallback if remote Supabase table doesn't have custom_permissions column yet
+  if (
+    error &&
+    ((error as { code?: string }).code === 'PGRST204' ||
+      (error as { code?: string }).code === '42703' ||
+      (error.message ?? '').toLowerCase().includes('custom_permissions'))
+  ) {
+    const retry = await supabase
+      .from('organization_users')
+      .upsert(mapOrgUserToDb(orgId, user, false), { onConflict: 'id' });
+    error = retry.error;
   }
-  return res;
+
+  if (error) {
+    return {
+      ok: false,
+      error: formatSupabaseError(error),
+      schemaMissing: isSchemaMissingError(error),
+    };
+  }
+
+  // Also sync custom_permissions & profile fields to linked user_profiles row if auth_user_id is already linked
+  let resolvedAuthUid = user.authUserId;
+  if (!resolvedAuthUid) {
+    const { data: linked } = await supabase
+      .from('organization_users')
+      .select('auth_user_id')
+      .eq('id', user.id)
+      .maybeSingle();
+    resolvedAuthUid = (linked as { auth_user_id?: string | null } | null)?.auth_user_id ?? undefined;
+  }
+
+  if (resolvedAuthUid) {
+    await supabase
+      .from('user_profiles')
+      .update({
+        role: user.role,
+        church_role: user.churchRole ?? null,
+        congregation: user.congregation,
+        province_scope: user.provinceScope ?? null,
+        municipality_scope: user.municipalityScope ?? null,
+        department_scope: user.departmentScope ?? null,
+        member_id: user.memberId ?? null,
+        status: user.status,
+        ...(user.customPermissions ? { custom_permissions: user.customPermissions } : {}),
+      })
+      .eq('id', resolvedAuthUid);
+  }
+
+  // Provision Supabase Auth account + user_profiles row when password >= 6 is provided
+  const authEmail = buildAuthEmailForUser(user);
+  if (!authEmail || !user.password || user.password.length < 6) {
+    return {
+      ok: true,
+      data: {
+        authUserId: resolvedAuthUid,
+        authStatus: resolvedAuthUid ? 'already_exists' : 'skipped',
+        authMessage: resolvedAuthUid
+          ? undefined
+          : 'Utilizador gravado em organization_users. Para ativar o login no Supabase Auth, defina uma palavra-passe com pelo menos 6 caracteres.',
+      },
+    };
+  }
+
+  const ephemeral = createEphemeralAuthClient();
+  if (!ephemeral) {
+    return {
+      ok: true,
+      data: { authUserId: resolvedAuthUid, authStatus: 'skipped' },
+    };
+  }
+
+  const { data: signUpData, error: signUpError } = await ephemeral.auth.signUp({
+    email: authEmail,
+    password: user.password,
+    options: {
+      emailRedirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+      data: {
+        organization_id: orgId,
+        full_name: user.fullName,
+        phone: user.phone ?? '',
+        role: user.role,
+        church_role: user.churchRole ?? '',
+        congregation: user.congregation,
+      },
+    },
+  });
+
+  if (signUpError) {
+    const msgLower = (signUpError.message ?? '').toLowerCase();
+    if (msgLower.includes('user already registered')) {
+      return {
+        ok: true,
+        data: {
+          authUserId: resolvedAuthUid,
+          authStatus: 'already_exists',
+          authMessage:
+            'Este e-mail já existe no Supabase Auth. Ao iniciar sessão, o perfil será associado automaticamente a esta filial.',
+        },
+      };
+    }
+    const friendly = formatSupabaseError(signUpError);
+    return {
+      ok: false,
+      error: `Utilizador guardado na filial, mas falhou a criação do login no Supabase Auth: ${friendly}`,
+      data: {
+        authUserId: resolvedAuthUid,
+        authStatus: 'error',
+        authMessage: friendly,
+      },
+    };
+  }
+
+  const createdAuthUid = signUpData.user?.id ?? resolvedAuthUid;
+  if (createdAuthUid) {
+    await supabase
+      .from('organization_users')
+      .update({ auth_user_id: createdAuthUid })
+      .eq('id', user.id);
+  }
+
+  // If Confirm Email is disabled, signUpData.session is immediately active for the new branch user!
+  // Directly ensure user_profiles row exists (works even if SQL trigger wasn't installed yet).
+  if (signUpData.session && signUpData.user) {
+    let profileLinked = false;
+    try {
+      const { data: rpcOk } = await ephemeral.rpc('sync_my_org_profile');
+      profileLinked = Boolean(rpcOk);
+    } catch {
+      profileLinked = false;
+    }
+
+    if (!profileLinked) {
+      const today = new Date().toISOString().slice(0, 10);
+      const safeRole: SystemUserRole =
+        user.role === 'Super Administrador da Plataforma' ? 'Membro' : user.role;
+      const fullProfileRow = {
+        id: signUpData.user.id,
+        organization_id: orgId,
+        full_name: user.fullName,
+        email: authEmail,
+        username: user.username ?? null,
+        phone: user.phone ?? null,
+        role: safeRole,
+        church_role: user.churchRole ?? null,
+        congregation: user.congregation,
+        province_scope: user.provinceScope ?? null,
+        municipality_scope: user.municipalityScope ?? null,
+        department_scope: user.departmentScope ?? null,
+        member_id: user.memberId ?? null,
+        custom_permissions: user.customPermissions ?? null,
+        status: user.status,
+        last_access: today,
+      };
+      const { error: upErr } = await ephemeral
+        .from('user_profiles')
+        .upsert(fullProfileRow, { onConflict: 'id' });
+
+      if (
+        upErr &&
+        ((upErr as { code?: string }).code === 'PGRST204' ||
+          (upErr as { code?: string }).code === '42703')
+      ) {
+        await ephemeral.from('user_profiles').upsert(
+          {
+            id: signUpData.user.id,
+            organization_id: orgId,
+            full_name: user.fullName,
+            email: authEmail,
+            phone: user.phone ?? null,
+            role: safeRole,
+            congregation: user.congregation,
+            status: user.status,
+            last_access: today,
+          },
+          { onConflict: 'id' }
+        );
+      }
+    }
+
+    return {
+      ok: true,
+      data: {
+        authUserId: createdAuthUid,
+        authStatus: 'created',
+        authMessage: 'Acesso de login e perfil (user_profiles) criados no Supabase com entrada imediata ativa.',
+      },
+    };
+  }
+
+  // If signUpData.user exists without session, Confirm Email is ON in Supabase Auth
+  return {
+    ok: true,
+    data: {
+      authUserId: createdAuthUid,
+      authStatus: 'confirmation_required',
+      authMessage: isInternalAuthEmail(authEmail)
+        ? 'Utilizador gravado, mas "Confirm email" está ativo no Supabase Auth. Para utilizadores sem e-mail real iniciarem sessão, desative "Confirm email" em Authentication → Providers → Email no Supabase.'
+        : 'Conta criada no Supabase! O utilizador da filial precisa confirmar a ligação enviada para o seu e-mail antes de iniciar sessão (ou desative "Confirm email" no Supabase).',
+    },
+  };
 }
 
 export async function syncDeleteOrgUser(id: string) {
@@ -1263,6 +1665,27 @@ export async function syncUpsertSupportTicket(ticket: SupportTicket) {
   );
 }
 
+export async function resolveEmailForCredentialRemote(
+  identifier: string,
+  organizations: ChurchStoreData[]
+): Promise<string | null> {
+  const localResolved = resolveEmailForCredential(identifier, organizations);
+  if (localResolved) return localResolved;
+
+  if (!supabase) return null;
+  try {
+    const { data, error } = await supabase.rpc('resolve_login_email', {
+      identifier_input: identifier.trim(),
+    });
+    if (!error && typeof data === 'string' && data.includes('@')) {
+      return data.trim().toLowerCase();
+    }
+  } catch {
+    // RPC optional if not yet installed
+  }
+  return null;
+}
+
 export function resolveEmailForCredential(
   identifier: string,
   organizations: ChurchStoreData[]
@@ -1270,16 +1693,19 @@ export function resolveEmailForCredential(
   const clean = identifier.trim().toLowerCase();
   if (clean.includes('@') && !clean.startsWith('@')) return clean;
   const cleanUsername = clean.startsWith('@') ? clean.slice(1) : clean;
+  const cleanDigits = clean.replace(/\D+/g, '');
   for (const org of organizations) {
     for (const u of org.users) {
-      if (u.username?.trim().toLowerCase() === cleanUsername && u.email?.trim()) {
-        return u.email.trim().toLowerCase();
+      const candidateEmail = buildAuthEmailForUser(u);
+      if (!candidateEmail) continue;
+      if (u.username?.trim().toLowerCase() === cleanUsername) {
+        return candidateEmail;
       }
-      if (u.phone && u.phone.replace(/\D+/g, '') === clean.replace(/\D+/g, '') && u.email?.trim()) {
-        return u.email.trim().toLowerCase();
+      if (cleanDigits.length >= 6 && u.phone && u.phone.replace(/\D+/g, '') === cleanDigits) {
+        return candidateEmail;
       }
-      if (getUserPrimaryCredential(u).toLowerCase() === clean && u.email?.trim()) {
-        return u.email.trim().toLowerCase();
+      if (getUserPrimaryCredential(u).toLowerCase() === clean) {
+        return candidateEmail;
       }
     }
   }

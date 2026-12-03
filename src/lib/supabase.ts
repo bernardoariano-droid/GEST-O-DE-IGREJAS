@@ -78,6 +78,9 @@ export function formatSupabaseError(error: unknown, fallback = 'Ocorreu um erro 
   if (msg.includes('password should be at least')) {
     return 'A palavra-passe deve ter pelo menos 6 caracteres.';
   }
+  if (msg.includes('permission denied for table')) {
+    return 'Permissão de acesso à tabela ainda não concedida no Supabase. Execute o comando GRANT para o papel authenticated no SQL Editor.';
+  }
   if (msg.includes('row-level security') || err.code === '42501') {
     return 'Acesso negado pelas regras de segurança (RLS): o seu perfil não tem permissão para esta operação.';
   }

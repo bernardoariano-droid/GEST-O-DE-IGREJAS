@@ -21,7 +21,11 @@ import { ReportsPage } from './components/ReportsPage';
 import { CommunicationsPage } from './components/CommunicationsPage';
 import { SettingsUsersPage } from './components/SettingsUsersPage';
 import { useChurchStore } from './hooks/useChurchStore';
-import { getAllowedNavSections, getPermissionDefinition } from './utils/permissions';
+import {
+  getAllowedNavSections,
+  getPermissionDefinition,
+  resolveEffectivePermissions,
+} from './utils/permissions';
 
 export default function App() {
   const {
@@ -39,6 +43,7 @@ export default function App() {
     auditLogs,
     supportTickets,
     loginWithCredentials,
+    resendConfirmationEmail,
     registerWithSupabase,
     requestPasswordReset,
     completePasswordRecovery,
@@ -56,6 +61,7 @@ export default function App() {
     updateProfile,
     updateStructure,
     addMember,
+    addMembersBulk,
     updateMember,
     deleteMember,
     addTransaction,
@@ -90,13 +96,22 @@ export default function App() {
   } = useChurchStore();
 
   const permDef = useMemo(
-    () => getPermissionDefinition(authSession.permissionRole),
-    [authSession.permissionRole]
+    () =>
+      resolveEffectivePermissions(
+        authSession.permissionRole,
+        authSession.customPermissions
+      ),
+    [authSession.permissionRole, authSession.customPermissions]
   );
 
   const allowedSections = useMemo(
-    () => getAllowedNavSections(authSession.permissionRole),
-    [authSession.permissionRole]
+    () =>
+      getAllowedNavSections(
+        authSession.permissionRole,
+        false,
+        authSession.customPermissions
+      ),
+    [authSession.permissionRole, authSession.customPermissions]
   );
 
   const [activeSection, setActiveSection] = useState<NavSection>(
@@ -173,6 +188,7 @@ export default function App() {
     return (
       <LoginPage
         passwordRecoveryMode={passwordRecoveryMode}
+        externalError={syncStatus === 'error' ? syncMessage : null}
         onLogin={async (identifier, password) => {
           const res = await loginWithCredentials(identifier, password);
           if (res.ok && res.role) {
@@ -182,6 +198,7 @@ export default function App() {
           return res;
         }}
         onRegister={registerWithSupabase}
+        onResendConfirmation={resendConfirmationEmail}
         onRequestPasswordReset={requestPasswordReset}
         onCompletePasswordRecovery={completePasswordRecovery}
         onGoogleLogin={loginWithGoogle}
@@ -352,6 +369,7 @@ export default function App() {
                 canIssueDeclarations={permDef.capabilities.issueDeclarations}
                 users={data.users}
                 onAddMember={addMember}
+                onAddMembersBulk={addMembersBulk}
                 onUpdateMember={updateMember}
                 onDeleteMember={deleteMember}
                 onGrantSystemAccess={addUserToOrganization}
@@ -386,13 +404,20 @@ export default function App() {
 
             {isOrgProfile && activeSection === 'congregations' && allowedSections.includes('congregations') && (
               <CongregationsPage
+                organization={data}
                 congregations={data.congregations}
                 hierarchyLevels={data.structure.hierarchyLevels}
+                users={data.users}
                 onAddCongregation={addCongregation}
                 onUpdateCongregation={updateCongregation}
                 onDeleteCongregation={deleteCongregation}
+                onAddUserToOrg={addUserToOrganization}
+                onUpdateUserInOrg={updateUserInOrganization}
+                onUpdateStructure={updateStructure}
                 openCreateTrigger={congregationTrigger}
                 canManage={permDef.capabilities.manageCongregations}
+                canManageUsers={permDef.capabilities.manageUsers}
+                canManageStructure={permDef.capabilities.manageStructure}
               />
             )}
 

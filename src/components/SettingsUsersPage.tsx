@@ -28,6 +28,7 @@ import {
   ChurchProfile,
   ChurchStoreData,
   Congregation,
+  DEFAULT_ADMINISTRATIVE_HIERARCHY_LEVELS,
   Member,
   ORGANIZATION_TYPES,
   OrganizationStructureConfig,
@@ -36,6 +37,7 @@ import {
   SessionMode,
   SystemUser,
   SystemUserRole,
+  UserAccessPermissions,
 } from '../types/church';
 import { CreateOrganizationInput } from '../hooks/useChurchStore';
 import { formatDateAO, generateId } from '../utils/formatters';
@@ -43,14 +45,17 @@ import { phonesMatch } from '../utils/credentials';
 import {
   ORG_ASSIGNABLE_ROLES,
   PERMISSION_LEVELS,
+  buildDefaultCustomPermissions,
   getPermissionDefinition,
 } from '../utils/permissions';
 import { DocumentHeaderBanner, DocumentFooterNote } from './DocumentHeaderBanner';
+import { UserAccessPermissionsEditor } from './UserAccessPermissionsEditor';
 import {
   buildDefaultDocumentHeader,
   isSafeImageSrc,
   resolveDocumentHeader,
 } from '../utils/documentHeader';
+import { OrgUserProvisionResult, SupabaseSyncResult } from '../services/supabaseSync';
 
 interface SettingsUsersPageProps {
   sessionMode: SessionMode;
@@ -68,8 +73,15 @@ interface SettingsUsersPageProps {
   onDeleteOrganization: (orgId: string) => void;
   onSaveProfile: (profile: ChurchProfile) => void;
   onSaveStructure: (structure: OrganizationStructureConfig) => void;
-  onAddUserToOrg: (orgId: string, user: SystemUser) => void;
-  onUpdateUserInOrg: (targetOrgId: string, user: SystemUser, previousOrgId?: string) => void;
+  onAddUserToOrg: (
+    orgId: string,
+    user: SystemUser
+  ) => Promise<SupabaseSyncResult<OrgUserProvisionResult>> | void;
+  onUpdateUserInOrg: (
+    targetOrgId: string,
+    user: SystemUser,
+    previousOrgId?: string
+  ) => Promise<SupabaseSyncResult<OrgUserProvisionResult>> | void;
   onDeleteUserFromOrg: (orgId: string, userId: string) => void;
   onImportBackup: (data: ChurchStoreData) => void;
   onResetSeed: () => void;
@@ -157,6 +169,7 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
     provinceScope: string;
     municipalityScope: string;
     departmentScope: string;
+    customPermissions: UserAccessPermissions;
     status: SystemUser['status'];
     lastAccess: string;
   }>({
@@ -173,6 +186,7 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
     provinceScope: profile.province,
     municipalityScope: profile.municipality,
     departmentScope: '',
+    customPermissions: buildDefaultCustomPermissions('Secretário'),
     status: 'Ativo',
     lastAccess: new Date().toISOString().slice(0, 10),
   });
@@ -289,6 +303,7 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
       provinceScope: targetOrg?.profile.province ?? profile.province,
       municipalityScope: targetOrg?.profile.municipality ?? profile.municipality,
       departmentScope: targetOrg?.departments[0]?.name ?? '',
+      customPermissions: buildDefaultCustomPermissions('Secretário'),
       status: 'Ativo',
       lastAccess: new Date().toISOString().slice(0, 10),
     });
@@ -317,6 +332,7 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
       provinceScope: u.provinceScope ?? targetOrg?.profile.province ?? profile.province,
       municipalityScope: u.municipalityScope ?? targetOrg?.profile.municipality ?? profile.municipality,
       departmentScope: u.departmentScope ?? targetOrg?.departments[0]?.name ?? '',
+      customPermissions: u.customPermissions ?? buildDefaultCustomPermissions(u.role),
       status: u.status,
       lastAccess: u.lastAccess,
     });
@@ -356,7 +372,7 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
     }));
   }
 
-  function handleSaveUser(e: React.FormEvent) {
+  async function handleSaveUser(e: React.FormEvent) {
     e.preventDefault();
     const normalizedEmail = userForm.email.trim().toLowerCase();
     const normalizedUsername = userForm.username.trim().replace(/^@/, '').toLowerCase();
@@ -370,13 +386,13 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
       return;
     }
 
-    if (!editingUser && trimmedPassword.length < 4) {
-      setUserFormError('Defina uma palavra-passe com pelo menos 4 caracteres.');
+    if (!editingUser && trimmedPassword.length < 6) {
+      setUserFormError('Defina uma palavra-passe com pelo menos 6 caracteres para o login no Supabase.');
       return;
     }
 
-    if (editingUser && trimmedPassword.length > 0 && trimmedPassword.length < 4) {
-      setUserFormError('A nova palavra-passe deve ter pelo menos 4 caracteres.');
+    if (editingUser && trimmedPassword.length > 0 && trimmedPassword.length < 6) {
+      setUserFormError('A nova palavra-passe deve ter pelo menos 6 caracteres.');
       return;
     }
 
@@ -444,18 +460,30 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
           ? userForm.departmentScope.trim()
           : undefined,
       memberId: userForm.memberId || undefined,
+      customPermissions: userForm.customPermissions,
       status: userForm.status,
       lastAccess: userForm.lastAccess,
     };
 
-    if (editingUser) {
-      onUpdateUserInOrg(targetOrgId, payload, editingUser.sourceOrgId);
+    const res = editingUser
+      ? await onUpdateUserInOrg(targetOrgId, payload, editingUser.sourceOrgId)
+      : await onAddUserToOrg(targetOrgId, payload);
+
+    if (res && !res.ok) {
+      setUserFormError(
+        res.error ?? 'Não foi possível criar o acesso deste utilizador no Supabase Auth.'
+      );
+      return;
+    }
+
+    setUserModalOpen(false);
+    if (res?.data?.authMessage && res.data.authStatus !== 'created') {
+      showToast(res.data.authMessage);
+    } else if (editingUser) {
       showToast(`Utilizador "${payload.fullName}" atualizado com sucesso.`);
     } else {
-      onAddUserToOrg(targetOrgId, payload);
-      showToast(`Utilizador "${payload.fullName}" cadastrado com acesso ao sistema.`);
+      showToast(`Utilizador "${payload.fullName}" cadastrado com login ativo no Supabase.`);
     }
-    setUserModalOpen(false);
   }
 
   function updateHeaderField(
@@ -942,13 +970,32 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
 
             {/* Custom Administrative Hierarchy */}
             <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-4">
-              <div>
-                <h3 className="font-display text-sm font-semibold text-slate-900">
-                  3. Hierarquia Administrativa
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Ex: Diocese, Paróquia, Capela · ou Convenção, Região, Campo, Filial.
-                </p>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm font-semibold text-slate-900">
+                    3. Hierarquia Administrativa
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Padrão: Centro, Subcentro, Congregação, Subcongregação, Ponto de Pregação e Outros.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const updated: OrganizationStructureConfig = {
+                      ...structureForm,
+                      hierarchyLevels: [...DEFAULT_ADMINISTRATIVE_HIERARCHY_LEVELS],
+                    };
+                    setStructureForm(updated);
+                    onSaveStructure(updated);
+                    showToast('Níveis da hierarquia administrativa repostos para o padrão.');
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                  title="Repor níveis padrão (Centro, Subcentro, Congregação, Subcongregação, Ponto de Pregação, Outros)"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Repor Padrão
+                </button>
               </div>
               <div className="flex gap-2">
                 <input
@@ -1150,6 +1197,13 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
                               Suspenso
                             </span>
                           )}
+                          <p className="mt-0.5 text-[10px]">
+                            {u.authUserId ? (
+                              <span className="text-emerald-700">Supabase Auth ligado</span>
+                            ) : (
+                              <span className="text-amber-700">Login pendente (editar para ativar)</span>
+                            )}
+                          </p>
                         </td>
                         <td className="px-4 py-3 font-mono text-xs text-slate-500 tabular-nums">
                           {formatDateAO(u.lastAccess)}
@@ -2054,9 +2108,14 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
                   </label>
                   <select
                     value={userForm.role}
-                    onChange={(e) =>
-                      setUserForm({ ...userForm, role: e.target.value as SystemUserRole })
-                    }
+                    onChange={(e) => {
+                      const nextRole = e.target.value as SystemUserRole;
+                      setUserForm({
+                        ...userForm,
+                        role: nextRole,
+                        customPermissions: buildDefaultCustomPermissions(nextRole),
+                      });
+                    }}
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#1666F5] focus:outline-none"
                   >
                     {ORG_ASSIGNABLE_ROLES.map((perm) => (
@@ -2099,6 +2158,14 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
                   {getPermissionDefinition(userForm.role).description}
                 </p>
               </div>
+
+              <UserAccessPermissionsEditor
+                role={userForm.role}
+                value={userForm.customPermissions}
+                onChange={(nextPerms) =>
+                  setUserForm({ ...userForm, customPermissions: nextPerms })
+                }
+              />
 
               {getPermissionDefinition(userForm.role).scopeType === 'province' && (
                 <div>

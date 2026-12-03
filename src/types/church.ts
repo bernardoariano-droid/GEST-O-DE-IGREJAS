@@ -272,8 +272,25 @@ export type SystemUserRole =
   | 'Professor / Monitor'
   | 'Membro';
 
+export interface UserAccessPermissions {
+  allowedSections: string[];
+  manageMembers?: boolean;
+  readMembers?: boolean;
+  issueDeclarations?: boolean;
+  manageBaptisms?: boolean;
+  manageFinance?: boolean;
+  readReports?: boolean;
+  manageCongregations?: boolean;
+  manageDepartments?: boolean;
+  manageEbd?: boolean;
+  managePastoral?: boolean;
+  manageEvents?: boolean;
+  manageCommunications?: boolean;
+}
+
 export interface SystemUser {
   id: string;
+  authUserId?: string;
   fullName: string;
   email?: string;
   username?: string;
@@ -287,6 +304,7 @@ export interface SystemUser {
   municipalityScope?: string;
   departmentScope?: string;
   memberId?: string;
+  customPermissions?: UserAccessPermissions;
   status: 'Ativo' | 'Suspenso';
   lastAccess: string;
 }
@@ -320,6 +338,7 @@ export interface AuthenticatedSession {
   municipalityScope?: string;
   departmentScope?: string;
   memberId?: string;
+  customPermissions?: UserAccessPermissions;
 }
 
 export interface MultiOrganizationState {
@@ -342,53 +361,62 @@ export const ORGANIZATION_TYPES: OrganizationType[] = [
   'Igreja com Várias Congregações e Filiais',
 ];
 
+export const DEFAULT_ADMINISTRATIVE_HIERARCHY_LEVELS: string[] = [
+  'Centro',
+  'Subcentro',
+  'Congregação',
+  'Subcongregação',
+  'Ponto de Pregação',
+  'Outros',
+];
+
 export const STRUCTURE_PRESETS: Record<OrganizationType, OrganizationStructureConfig> = {
   'Igreja Independente': {
     roles: ['Pastor Titular', 'Pastor Auxiliar', 'Presbítero', 'Diácono / Diaconisa', 'Obreiro(a)', 'Membro'],
     memberCategories: ['Membro Efetivo', 'Novo Convertido', 'Catecúmeno', 'Jovem', 'Criança'],
-    hierarchyLevels: ['Igreja Local', 'Núcleo / Célula', 'Ponto de Pregação'],
+    hierarchyLevels: [...DEFAULT_ADMINISTRATIVE_HIERARCHY_LEVELS],
     workerTerm: 'Obreiros Locais',
   },
   'Igreja Pentecostal': {
     roles: ['Apóstolo / Bispo', 'Pastor Titular', 'Pastor Auxiliar', 'Evangelista', 'Presbítero', 'Diácono / Diaconisa', 'Obreiro(a)', 'Membro'],
     memberCategories: ['Membro Comungante', 'Obreiro em Consagração', 'Candidato ao Baptismo', 'Novo Convertido', 'Jovem'],
-    hierarchyLevels: ['Templo Sede', 'Congregação Filial', 'Sub-Congregação', 'Ponto de Oração'],
+    hierarchyLevels: [...DEFAULT_ADMINISTRATIVE_HIERARCHY_LEVELS],
     workerTerm: 'Obreiros e Diaconia',
   },
   'Igreja Evangélica': {
     roles: ['Pastor Titular', 'Pastor Auxiliar', 'Presbítero', 'Evangelista', 'Diácono / Diaconisa', 'Líder de Louvor', 'Professor(a) EBD', 'Obreiro(a)', 'Jovem', 'Membro'],
     memberCategories: ['Membro Efetivo', 'Catecúmeno', 'Congregado', 'Jovem', 'Adolescente'],
-    hierarchyLevels: ['Sede', 'Filial', 'Ponto de Pregação'],
+    hierarchyLevels: [...DEFAULT_ADMINISTRATIVE_HIERARCHY_LEVELS],
     workerTerm: 'Obreiros Locais',
   },
   'Igreja Protestante': {
     roles: ['Pastor / Reverendo', 'Ancião / Presbítero', 'Diácono / Diaconisa', 'Professor(a) EBD', 'Conselheiro(a)', 'Membro'],
     memberCategories: ['Membro Comungante', 'Membro Não-Comungante', 'Catecúmeno', 'Visitante Regular'],
-    hierarchyLevels: ['Igreja Sede', 'Igreja Filial', 'Campo Missionário'],
+    hierarchyLevels: [...DEFAULT_ADMINISTRATIVE_HIERARCHY_LEVELS],
     workerTerm: 'Servidores e Oficiais',
   },
   'Igreja Católica': {
     roles: ['Bispo Diocesano', 'Pároco', 'Vigário Paroquial', 'Diácono Permanente', 'Catequista', 'Ministro Extraordinário', 'Acólito / Coroinha', 'Animador de Comunidade', 'Fiel'],
     memberCategories: ['Fiel Batizado e Crismado', 'Fiel Batizado', 'Catecúmeno', 'Criança / Catequese', 'Benfeitor'],
-    hierarchyLevels: ['Diocese', 'Paróquia', 'Centro Pastoral', 'Capela / Comunidade'],
+    hierarchyLevels: ['Diocese', 'Paróquia', ...DEFAULT_ADMINISTRATIVE_HIERARCHY_LEVELS],
     workerTerm: 'Agentes Pastorais',
   },
   'Denominação Religiosa': {
     roles: ['Bispo / Presidente', 'Superintendente Regional', 'Pastor Distrital', 'Pastor Local', 'Secretário Geral', 'Tesoureiro Nacional', 'Diácono', 'Membro'],
     memberCategories: ['Membro Pleno', 'Membro em Experiência', 'Catecúmeno', 'Jovem'],
-    hierarchyLevels: ['Sede Nacional', 'Região Eclesiástica', 'Distrito / Campo', 'Congregação Local'],
+    hierarchyLevels: [...DEFAULT_ADMINISTRATIVE_HIERARCHY_LEVELS],
     workerTerm: 'Corpo Ministerial e Obreiros',
   },
   'Convenção / Organização Religiosa': {
     roles: ['Presidente da Convenção', 'Vice-Presidente', 'Secretário Executivo', 'Tesoureiro', 'Coordenador Provincial', 'Pastor Filiado', 'Delegado', 'Membro'],
     memberCategories: ['Igreja Filiada', 'Pastor Credenciado', 'Obreiro Autorizado', 'Membro Associado'],
-    hierarchyLevels: ['Convenção Nacional', 'Associação Provincial', 'Campo Regional', 'Igreja Filiada'],
+    hierarchyLevels: [...DEFAULT_ADMINISTRATIVE_HIERARCHY_LEVELS],
     workerTerm: 'Delegados e Obreiros',
   },
   'Igreja com Várias Congregações e Filiais': {
     roles: ['Pastor Presidente', 'Pastor de Filial', 'Presbítero Coordenador', 'Evangelista', 'Diácono / Diaconisa', 'Líder de Departamento', 'Obreiro(a)', 'Membro'],
     memberCategories: ['Membro da Sede', 'Membro de Filial', 'Catecúmeno', 'Visitante'],
-    hierarchyLevels: ['Igreja Sede', 'Congregação Regional', 'Filial', 'Ponto de Pregação', 'Célula'],
+    hierarchyLevels: [...DEFAULT_ADMINISTRATIVE_HIERARCHY_LEVELS],
     workerTerm: 'Obreiros por Congregação',
   },
 };
