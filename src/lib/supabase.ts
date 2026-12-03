@@ -1,17 +1,75 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
 
-function normalizeSupabaseUrl(rawUrl?: string): string {
-  if (!rawUrl) return '';
-  return rawUrl
-    .trim()
-    .replace(/\/rest\/v1\/?$/i, '')
-    .replace(/\/+$/, '');
+function stripWrappingQuotes(raw?: string): string {
+  if (!raw) return '';
+  let val = raw.trim();
+  while (
+    (val.startsWith('"') && val.endsWith('"')) ||
+    (val.startsWith("'") && val.endsWith("'"))
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  return val;
 }
 
-const supabaseUrl = normalizeSupabaseUrl(import.meta.env.VITE_SUPABASE_URL);
-const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
+function normalizeSupabaseUrl(rawUrl?: string): string {
+  let cleaned = stripWrappingQuotes(rawUrl);
+  if (!cleaned) return '';
+
+  cleaned = cleaned
+    .replace(/\/(rest|auth|realtime|storage)\/v1\/?$/i, '')
+    .replace(/\/+$/, '');
+
+  if (/^[a-z0-9-]+\.supabase\.co$/i.test(cleaned)) {
+    cleaned = `https://${cleaned}`;
+  } else if (/^http:\/\/[a-z0-9-]+\.supabase\.co/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^http:\/\//i, 'https://');
+  }
+
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return '';
+    }
+    if (
+      parsed.hostname.includes('your-project-ref') ||
+      parsed.hostname === 'example.com'
+    ) {
+      return '';
+    }
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+function normalizeSupabaseAnonKey(rawKey?: string): string {
+  const cleaned = stripWrappingQuotes(rawKey);
+  if (!cleaned) return '';
+  if (cleaned.includes('your-supabase-publishable-or-anon-key')) {
+    return '';
+  }
+  return cleaned;
+}
+
+const rawEnvUrl = import.meta.env.VITE_SUPABASE_URL;
+const rawEnvKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
+
+const supabaseUrl = normalizeSupabaseUrl(rawEnvUrl);
+const supabaseAnonKey = normalizeSupabaseAnonKey(rawEnvKey);
 
 export const isSupabaseConfigured = Boolean(supabaseUrl && supabaseAnonKey);
+
+export function getSupabaseConfigIssue(): string | null {
+  if (isSupabaseConfigured) return null;
+  if (rawEnvUrl && !supabaseUrl) {
+    return 'A variável VITE_SUPABASE_URL configurada na Vercel é inválida. Use apenas https://SEU-PROJETO.supabase.co (sem aspas e sem /rest/v1/) e faça Redeploy.';
+  }
+  if (rawEnvKey && !supabaseAnonKey) {
+    return 'A variável VITE_SUPABASE_ANON_KEY configurada na Vercel é inválida ou de exemplo. Verifique a chave pública e faça Redeploy.';
+  }
+  return 'Variáveis VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY não encontradas neste deploy. Configure-as na Vercel (Settings → Environment Variables) e faça Redeploy.';
+}
 
 export const supabase: SupabaseClient | null = isSupabaseConfigured
   ? createClient(supabaseUrl, supabaseAnonKey, {
@@ -57,7 +115,13 @@ export function isSchemaMissingError(error: unknown): boolean {
   );
 }
 
-export function formatSupabaseError(error: unknown, fallback = 'Ocorreu um erro ao comunicar com o servidor.'): string {
+export function formatSupabaseError(
+  error: unknown,
+  fallback = 'Ocorreu um erro ao comunicar com o servidor.'
+): string {
+  const configIssue = getSupabaseConfigIssue();
+  if (configIssue) return configIssue;
+
   if (!error) return fallback;
   if (typeof error === 'string') return error;
   const err = error as { code?: string; message?: string };
@@ -87,8 +151,13 @@ export function formatSupabaseError(error: unknown, fallback = 'Ocorreu um erro 
   if (msg.includes('rate limit') || msg.includes('too many requests')) {
     return 'Demasiadas tentativas seguidas. Aguarde alguns instantes e tente novamente.';
   }
-  if (msg.includes('network') || msg.includes('failed to fetch')) {
-    return 'Sem ligação ao servidor Supabase. Verifique a sua ligação à internet.';
+  if (
+    msg.includes('network') ||
+    msg.includes('failed to fetch') ||
+    msg.includes('load failed') ||
+    msg.includes('err_name_not_resolved')
+  ) {
+    return 'Sem ligação ao servidor Supabase. Verifique a sua ligação à internet e confirme se VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY estão configuradas corretamente na Vercel (sem aspas e com https://).';
   }
   return err.message || fallback;
 }

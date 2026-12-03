@@ -32,7 +32,12 @@ import { generateId } from '../utils/formatters';
 import { getUserPrimaryCredential } from '../utils/credentials';
 import { getPermissionDefinition, normalizeSystemRole } from '../utils/permissions';
 import { isSafeImageSrc } from '../utils/documentHeader';
-import { formatSupabaseError, isSupabaseConfigured, supabase } from '../lib/supabase';
+import {
+  formatSupabaseError,
+  getSupabaseConfigIssue,
+  isSupabaseConfigured,
+  supabase,
+} from '../lib/supabase';
 import {
   hydrateFromSupabase,
   OrgUserProvisionResult,
@@ -435,6 +440,11 @@ export function useChurchStore() {
   // Boot Supabase Auth session & listen for auth state transitions
   useEffect(() => {
     if (!supabase) {
+      const issue = getSupabaseConfigIssue();
+      if (issue) {
+        setSyncStatus('error');
+        setSyncMessage(issue);
+      }
       setAuthLoading(false);
       return;
     }
@@ -545,7 +555,10 @@ export function useChurchStore() {
       password: string
     ): Promise<{ ok: boolean; error?: string; role?: SystemUserRole; needsEmailConfirmation?: boolean }> => {
       if (!supabase) {
-        return { ok: false, error: 'Cliente Supabase não configurado.' };
+        return {
+          ok: false,
+          error: getSupabaseConfigIssue() ?? 'Cliente Supabase não configurado.',
+        };
       }
       const cleanIdentifier = sanitizeText(identifier, 254);
       const passCheck = validatePassword(password);
@@ -599,7 +612,9 @@ export function useChurchStore() {
 
   const resendConfirmationEmail = useCallback(
     async (identifier: string): Promise<{ ok: boolean; error?: string }> => {
-      if (!supabase) return { ok: false, error: 'Cliente Supabase não configurado.' };
+      if (!supabase) {
+        return { ok: false, error: getSupabaseConfigIssue() ?? 'Cliente Supabase não configurado.' };
+      }
       const resolvedEmail = await resolveEmailForCredentialRemote(identifier, state.organizations);
       const targetEmail = resolvedEmail ?? identifier.trim().toLowerCase();
       const emailCheck = validateEmail(targetEmail);
@@ -628,7 +643,10 @@ export function useChurchStore() {
       password: string;
     }): Promise<{ ok: boolean; error?: string; needsEmailConfirmation?: boolean }> => {
       if (!supabase) {
-        return { ok: false, error: 'Cliente Supabase não configurado.' };
+        return {
+          ok: false,
+          error: getSupabaseConfigIssue() ?? 'Cliente Supabase não configurado.',
+        };
       }
       const nameCheck = validateRequiredText(input.fullName, 'Nome completo', 2, 120);
       if (!nameCheck.valid) return { ok: false, error: nameCheck.error };
@@ -679,7 +697,9 @@ export function useChurchStore() {
 
   const requestPasswordReset = useCallback(
     async (email: string): Promise<{ ok: boolean; error?: string }> => {
-      if (!supabase) return { ok: false, error: 'Cliente Supabase não configurado.' };
+      if (!supabase) {
+        return { ok: false, error: getSupabaseConfigIssue() ?? 'Cliente Supabase não configurado.' };
+      }
       const emailCheck = validateEmail(email);
       if (!emailCheck.valid) return { ok: false, error: emailCheck.error };
       try {
@@ -697,7 +717,9 @@ export function useChurchStore() {
 
   const completePasswordRecovery = useCallback(
     async (newPassword: string): Promise<{ ok: boolean; error?: string }> => {
-      if (!supabase) return { ok: false, error: 'Cliente Supabase não configurado.' };
+      if (!supabase) {
+        return { ok: false, error: getSupabaseConfigIssue() ?? 'Cliente Supabase não configurado.' };
+      }
       const passCheck = validatePassword(newPassword);
       if (!passCheck.valid) return { ok: false, error: passCheck.error };
       try {
@@ -713,7 +735,9 @@ export function useChurchStore() {
   );
 
   const loginWithGoogle = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
-    if (!supabase) return { ok: false, error: 'Cliente Supabase não configurado.' };
+    if (!supabase) {
+      return { ok: false, error: getSupabaseConfigIssue() ?? 'Cliente Supabase não configurado.' };
+    }
     try {
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
