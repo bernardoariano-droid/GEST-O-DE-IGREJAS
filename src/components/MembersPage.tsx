@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Search,
   CheckCircle2,
@@ -43,6 +43,7 @@ import { ORG_ASSIGNABLE_ROLES, getPermissionDefinition } from '../utils/permissi
 import { DocumentHeaderBanner, DocumentFooterNote } from './DocumentHeaderBanner';
 import { BulkImportMembersModal } from './BulkImportMembersModal';
 import { BaptismCardModal } from './BaptismCardModal';
+import { sanitizeText } from '../utils/validation';
 
 interface MembersPageProps {
   members: Member[];
@@ -98,9 +99,12 @@ export const MembersPage: React.FC<MembersPageProps> = ({
     role: roleOptions[roleOptions.length - 1] ?? 'Membro',
     memberCategory: categoryOptions[0] ?? 'Membro Efetivo',
     congregationName: congregations[0]?.name ?? '',
+    conversionDate: '',
     baptismStatus: 'Não Batizado',
     baptismDate: '',
     baptismPlace: '',
+    consecrationDate: '',
+    consecrationRole: '',
     memberSince: new Date().toISOString().slice(0, 10),
     status: 'Ativo',
     notes: '',
@@ -126,7 +130,28 @@ export const MembersPage: React.FC<MembersPageProps> = ({
   const [declarationType, setDeclarationType] = useState<
     'Declaração de Membresia' | 'Declaração de Baptismo' | 'Carta de Transferência'
   >('Declaração de Membresia');
+  const [declFields, setDeclFields] = useState({
+    conversionDate: '',
+    baptismDate: '',
+    consecrationDate: '',
+    consecrationRole: '',
+  });
+  const [declSaved, setDeclSaved] = useState(false);
   const [baptismCardMember, setBaptismCardMember] = useState<Member | null>(null);
+
+  useEffect(() => {
+    if (!declarationMember) {
+      setDeclSaved(false);
+      return;
+    }
+    setDeclFields({
+      conversionDate: declarationMember.conversionDate ?? '',
+      baptismDate: declarationMember.baptismDate ?? '',
+      consecrationDate: declarationMember.consecrationDate ?? '',
+      consecrationRole: declarationMember.consecrationRole ?? '',
+    });
+    setDeclSaved(false);
+  }, [declarationMember]);
 
   // Grant System Access modal
   const [accessModalMember, setAccessModalMember] = useState<Member | null>(null);
@@ -234,17 +259,30 @@ export const MembersPage: React.FC<MembersPageProps> = ({
       ...rest,
       memberCategory: rest.memberCategory ?? categoryOptions[0],
       congregationName: rest.congregationName ?? congregations[0]?.name ?? '',
+      conversionDate: rest.conversionDate ?? '',
+      baptismDate: rest.baptismDate ?? '',
+      baptismPlace: rest.baptismPlace ?? '',
+      consecrationDate: rest.consecrationDate ?? '',
+      consecrationRole: rest.consecrationRole ?? '',
     });
     setModalOpen(true);
   }
 
   function handleSaveMember(e: React.FormEvent) {
     e.preventDefault();
+    const conversionDate = form.conversionDate?.trim() || undefined;
+    const baptismDate = form.baptismDate?.trim() || undefined;
+    const baptismPlace = form.baptismPlace?.trim() || undefined;
+    const consecrationDate = form.consecrationDate?.trim() || undefined;
+    const consecrationRole = sanitizeText(form.consecrationRole ?? '', 80) || undefined;
     const cleaned: Member = {
       id: editingMember ? editingMember.id : generateId('MEM'),
       ...form,
-      baptismDate: form.baptismStatus === 'Batizado' ? form.baptismDate : undefined,
-      baptismPlace: form.baptismStatus === 'Batizado' ? form.baptismPlace : undefined,
+      conversionDate,
+      baptismDate: form.baptismStatus === 'Batizado' ? baptismDate : undefined,
+      baptismPlace: form.baptismStatus === 'Batizado' ? baptismPlace : undefined,
+      consecrationDate,
+      consecrationRole,
     };
     if (editingMember) {
       onUpdateMember(cleaned);
@@ -252,6 +290,26 @@ export const MembersPage: React.FC<MembersPageProps> = ({
       onAddMember(cleaned);
     }
     setModalOpen(false);
+  }
+
+  function handleSaveDeclarationFields() {
+    if (!declarationMember || !canManageMembers) return;
+    const conversionDate = declFields.conversionDate.trim() || undefined;
+    const baptismDate = declFields.baptismDate.trim() || undefined;
+    const consecrationDate = declFields.consecrationDate.trim() || undefined;
+    const consecrationRole = sanitizeText(declFields.consecrationRole, 80) || undefined;
+    const updated: Member = {
+      ...declarationMember,
+      conversionDate,
+      baptismStatus: baptismDate ? 'Batizado' : declarationMember.baptismStatus,
+      baptismDate,
+      consecrationDate,
+      consecrationRole,
+    };
+    onUpdateMember(updated);
+    setDeclarationMember(updated);
+    setDeclSaved(true);
+    setTimeout(() => setDeclSaved(false), 3000);
   }
 
   function handleConfirmBaptism(e: React.FormEvent) {
@@ -407,8 +465,11 @@ export const MembersPage: React.FC<MembersPageProps> = ({
         'Unidade / Congregação',
         'Categoria de Membro',
         'Cargo / Função',
+        'Data de Conversão',
         'Estado Batismal',
-        'Data do Baptismo',
+        'Data de Baptismo',
+        'Data de Consagração',
+        'Cargo da Consagração',
         'Membro Desde',
         'Estado',
       ],
@@ -423,8 +484,11 @@ export const MembersPage: React.FC<MembersPageProps> = ({
         m.congregationName ?? '',
         m.memberCategory ?? '',
         m.role,
+        m.conversionDate ? formatDateAO(m.conversionDate) : '',
         m.baptismStatus,
         m.baptismDate ? formatDateAO(m.baptismDate) : '',
+        m.consecrationDate ? formatDateAO(m.consecrationDate) : '',
+        m.consecrationRole ?? '',
         formatDateAO(m.memberSince),
         m.status,
       ])
@@ -1012,7 +1076,7 @@ export const MembersPage: React.FC<MembersPageProps> = ({
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
                       <label className="mb-1 block text-xs font-medium text-slate-700">
-                        Data do Baptismo
+                        Data de Baptismo <span className="font-normal text-slate-400">(opcional)</span>
                       </label>
                       <input
                         type="date"
@@ -1023,7 +1087,7 @@ export const MembersPage: React.FC<MembersPageProps> = ({
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-medium text-slate-700">
-                        Local do Baptismo
+                        Local do Baptismo <span className="font-normal text-slate-400">(opcional)</span>
                       </label>
                       <input
                         type="text"
@@ -1034,6 +1098,55 @@ export const MembersPage: React.FC<MembersPageProps> = ({
                     </div>
                   </div>
                 )}
+
+                <div className="border-t border-slate-200 pt-3">
+                  <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Conversão e Consagração (Opcional)
+                  </p>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">
+                        Data de Conversão
+                      </label>
+                      <input
+                        type="date"
+                        value={form.conversionDate ?? ''}
+                        onChange={(e) => setForm({ ...form, conversionDate: e.target.value })}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#1666F5] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">
+                        Data de Consagração
+                      </label>
+                      <input
+                        type="date"
+                        value={form.consecrationDate ?? ''}
+                        onChange={(e) => setForm({ ...form, consecrationDate: e.target.value })}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#1666F5] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-xs font-medium text-slate-700">
+                        Cargo da Consagração
+                      </label>
+                      <input
+                        type="text"
+                        list="member-consecration-roles"
+                        maxLength={80}
+                        placeholder="Ex: Diácono, Presbítero..."
+                        value={form.consecrationRole ?? ''}
+                        onChange={(e) => setForm({ ...form, consecrationRole: e.target.value })}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-[#1666F5] focus:outline-none"
+                      />
+                      <datalist id="member-consecration-roles">
+                        {roleOptions.map((r) => (
+                          <option key={r} value={r} />
+                        ))}
+                      </datalist>
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <div>
@@ -1428,10 +1541,102 @@ export const MembersPage: React.FC<MembersPageProps> = ({
                 </select>
               </div>
 
+              {declarationType === 'Declaração de Membresia' && (
+                <div className="no-print space-y-3 rounded-lg border border-slate-200 bg-slate-50/70 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+                      Dados Eclesiásticos Opcionais (exibidos na declaração se preenchidos)
+                    </p>
+                    {canManageMembers && (
+                      <button
+                        type="button"
+                        onClick={handleSaveDeclarationFields}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        {declSaved ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-600" />
+                            Guardado na ficha
+                          </>
+                        ) : (
+                          'Guardar na ficha'
+                        )}
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                        Data de Conversão
+                      </label>
+                      <input
+                        type="date"
+                        value={declFields.conversionDate}
+                        onChange={(e) =>
+                          setDeclFields((prev) => ({ ...prev, conversionDate: e.target.value }))
+                        }
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-[#1666F5] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                        Data de Baptismo
+                      </label>
+                      <input
+                        type="date"
+                        value={declFields.baptismDate}
+                        onChange={(e) =>
+                          setDeclFields((prev) => ({ ...prev, baptismDate: e.target.value }))
+                        }
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-[#1666F5] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                        Data de Consagração
+                      </label>
+                      <input
+                        type="date"
+                        value={declFields.consecrationDate}
+                        onChange={(e) =>
+                          setDeclFields((prev) => ({ ...prev, consecrationDate: e.target.value }))
+                        }
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-[#1666F5] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-600">
+                        Tipo de Cargo da Consagração
+                      </label>
+                      <input
+                        type="text"
+                        list="decl-consecration-roles"
+                        maxLength={80}
+                        placeholder="Ex: Diácono, Evangelista, Pastor..."
+                        value={declFields.consecrationRole}
+                        onChange={(e) =>
+                          setDeclFields((prev) => ({ ...prev, consecrationRole: e.target.value }))
+                        }
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-[#1666F5] focus:outline-none"
+                      />
+                      <datalist id="decl-consecration-roles">
+                        {roleOptions.map((r) => (
+                          <option key={r} value={r} />
+                        ))}
+                      </datalist>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div className="rounded-xl border border-slate-200 bg-white p-6 text-xs leading-relaxed text-slate-700 space-y-4 print:border-slate-300">
                 <DocumentHeaderBanner
                   profile={activeOrg?.profile}
-                  documentTitle={declarationType}
+                  documentTitle={
+                    declarationType === 'Declaração de Membresia'
+                      ? 'Declaração Oficial de Membro'
+                      : declarationType
+                  }
                   compact
                 />
 
@@ -1439,11 +1644,59 @@ export const MembersPage: React.FC<MembersPageProps> = ({
                   <p>
                     A Secretaria de <strong>{activeOrg?.profile.name}</strong> ({activeOrg?.profile.province} — {activeOrg?.profile.municipality}) declara para os devidos efeitos que{' '}
                     <strong>{declarationMember.fullName}</strong>, portador(a) do registo{' '}
-                    <span className="font-mono font-semibold">{declarationMember.memberCode}</span>, é membro{' '}
+                    <span className="font-mono font-semibold tabular-nums">{declarationMember.memberCode}</span>, é membro{' '}
                     <strong>{declarationMember.status.toLowerCase()}</strong> desta congregação desde{' '}
-                    <strong>{formatDateAO(declarationMember.memberSince)}</strong>, exercendo a função de{' '}
+                    <strong className="font-mono tabular-nums">{formatDateAO(declarationMember.memberSince)}</strong>, exercendo a função de{' '}
                     <strong>{declarationMember.role}</strong>.
                   </p>
+                  {declarationType === 'Declaração de Membresia' &&
+                    (declFields.conversionDate ||
+                      declFields.baptismDate ||
+                      declFields.consecrationDate ||
+                      declFields.consecrationRole.trim()) && (
+                      <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-3.5 print:bg-white">
+                        <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                          Registo Eclesiástico
+                        </p>
+                        <dl className="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
+                          {declFields.conversionDate && (
+                            <div className="flex items-baseline justify-between gap-2 border-b border-slate-100 pb-1">
+                              <dt className="text-[11px] text-slate-500">Data de Conversão</dt>
+                              <dd className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                                {formatDateAO(declFields.conversionDate)}
+                              </dd>
+                            </div>
+                          )}
+                          {declFields.baptismDate && (
+                            <div className="flex items-baseline justify-between gap-2 border-b border-slate-100 pb-1">
+                              <dt className="text-[11px] text-slate-500">Data de Baptismo</dt>
+                              <dd className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                                {formatDateAO(declFields.baptismDate)}
+                                {declarationMember.baptismPlace
+                                  ? ` · ${declarationMember.baptismPlace}`
+                                  : ''}
+                              </dd>
+                            </div>
+                          )}
+                          {declFields.consecrationDate && (
+                            <div className="flex items-baseline justify-between gap-2 border-b border-slate-100 pb-1">
+                              <dt className="text-[11px] text-slate-500">Data de Consagração</dt>
+                              <dd className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                                {formatDateAO(declFields.consecrationDate)}
+                              </dd>
+                            </div>
+                          )}
+                          {declFields.consecrationRole.trim() && (
+                            <div className="flex items-baseline justify-between gap-2 border-b border-slate-100 pb-1">
+                              <dt className="text-[11px] text-slate-500">Cargo da Consagração</dt>
+                              <dd className="text-xs font-semibold text-slate-900">
+                                {declFields.consecrationRole.trim()}
+                              </dd>
+                            </div>
+                          )}
+                        </dl>
+                      </div>
+                    )}
                   {declarationType === 'Declaração de Baptismo' && (
                     <p>
                       Situação batismal: <strong>{declarationMember.baptismStatus}</strong>

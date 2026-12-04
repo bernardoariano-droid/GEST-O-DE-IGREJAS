@@ -39,9 +39,12 @@ export interface Member {
   role: ChurchRole;
   memberCategory?: string;
   congregationName?: string;
+  conversionDate?: string;
   baptismStatus: BaptismStatus;
   baptismDate?: string;
   baptismPlace?: string;
+  consecrationDate?: string;
+  consecrationRole?: string;
   memberSince: string;
   status: MemberStatus;
   notes?: string;

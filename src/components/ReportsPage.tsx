@@ -1,5 +1,5 @@
-import React, { useState, useMemo } from 'react';
-import { Download, Printer, FileBarChart2, FileText, FileDown } from 'lucide-react';
+import React, { useState, useMemo, useEffect } from 'react';
+import { Check, Download, Printer, FileBarChart2, FileText, FileDown } from 'lucide-react';
 import { ChurchProfile, FinancialTransaction, Member } from '../types/church';
 import {
   exportToCsv,
@@ -12,21 +12,28 @@ import {
 } from '../utils/formatters';
 import { DocumentHeaderBanner, DocumentFooterNote } from './DocumentHeaderBanner';
 import { BaptismCardModal } from './BaptismCardModal';
+import { sanitizeText } from '../utils/validation';
 
 interface ReportsPageProps {
   profile: ChurchProfile;
   transactions: FinancialTransaction[];
   members: Member[];
+  roles?: string[];
   canViewFinancialReports?: boolean;
   canViewDocuments?: boolean;
+  canManageMembers?: boolean;
+  onUpdateMember?: (member: Member) => void;
 }
 
 export const ReportsPage: React.FC<ReportsPageProps> = ({
   profile,
   transactions,
   members,
+  roles = [],
   canViewFinancialReports = true,
   canViewDocuments = true,
+  canManageMembers = false,
+  onUpdateMember,
 }) => {
   const initialTab: 'financeiro' | 'documentos' = canViewFinancialReports
     ? 'financeiro'
@@ -36,6 +43,13 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   const [docMemberId, setDocMemberId] = useState<string>(members[0]?.id ?? '');
   const [docDestination, setDocDestination] = useState<string>('Congregação Irmã em Angola');
   const [baptismCardPreviewOpen, setBaptismCardPreviewOpen] = useState(false);
+  const [declFields, setDeclFields] = useState({
+    conversionDate: '',
+    baptismDate: '',
+    consecrationDate: '',
+    consecrationRole: '',
+  });
+  const [declSaved, setDeclSaved] = useState(false);
 
   const resolvedTab: 'financeiro' | 'documentos' =
     activeTab === 'financeiro' && !canViewFinancialReports && canViewDocuments
@@ -200,6 +214,62 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
   const selectedDocMember = members.find((m) => m.id === docMemberId) ?? members[0];
   const todayFormatted = formatDateAO(new Date().toISOString().slice(0, 10));
 
+  useEffect(() => {
+    if (!selectedDocMember) {
+      setDeclFields({
+        conversionDate: '',
+        baptismDate: '',
+        consecrationDate: '',
+        consecrationRole: '',
+      });
+      setDeclSaved(false);
+      return;
+    }
+    setDeclFields({
+      conversionDate: selectedDocMember.conversionDate ?? '',
+      baptismDate: selectedDocMember.baptismDate ?? '',
+      consecrationDate: selectedDocMember.consecrationDate ?? '',
+      consecrationRole: selectedDocMember.consecrationRole ?? '',
+    });
+    setDeclSaved(false);
+  }, [
+    selectedDocMember?.id,
+    selectedDocMember?.conversionDate,
+    selectedDocMember?.baptismDate,
+    selectedDocMember?.consecrationDate,
+    selectedDocMember?.consecrationRole,
+  ]);
+
+  function handleSaveDeclFields() {
+    if (!selectedDocMember || !onUpdateMember || !canManageMembers) return;
+    const conversionDate = declFields.conversionDate.trim() || undefined;
+    const baptismDate = declFields.baptismDate.trim() || undefined;
+    const consecrationDate = declFields.consecrationDate.trim() || undefined;
+    const consecrationRole = sanitizeText(declFields.consecrationRole, 80) || undefined;
+    onUpdateMember({
+      ...selectedDocMember,
+      conversionDate,
+      baptismStatus: baptismDate ? 'Batizado' : selectedDocMember.baptismStatus,
+      baptismDate,
+      consecrationDate,
+      consecrationRole,
+    });
+    setDeclSaved(true);
+    setTimeout(() => setDeclSaved(false), 3000);
+  }
+
+  const declarationAddressClause = useMemo(() => {
+    if (!selectedDocMember) return '';
+    const parts = [
+      selectedDocMember.neighborhood?.trim() ? `em ${selectedDocMember.neighborhood.trim()}` : '',
+      selectedDocMember.municipality?.trim()
+        ? `Município de ${selectedDocMember.municipality.trim()}`
+        : '',
+      selectedDocMember.province?.trim() ? `Província de ${selectedDocMember.province.trim()}` : '',
+    ].filter(Boolean);
+    return parts.length > 0 ? `, residente ${parts.join(', ')}` : '';
+  }, [selectedDocMember]);
+
   return (
     <div className="space-y-6">
       <div className="no-print flex flex-wrap items-center justify-between gap-4">
@@ -311,6 +381,96 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
               </div>
             )}
 
+            {docType === 'declaracao' && selectedDocMember && (
+              <div className="sm:col-span-3 space-y-3 border-t border-slate-200 pt-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                    Campos Opcionais da Declaração Oficial (deixe vazio para omitir no documento)
+                  </p>
+                  {canManageMembers && onUpdateMember && (
+                    <button
+                      type="button"
+                      onClick={handleSaveDeclFields}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      {declSaved ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-600" />
+                          Guardado na ficha
+                        </>
+                      ) : (
+                        'Guardar na ficha do membro'
+                      )}
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">
+                      Data de Conversão
+                    </label>
+                    <input
+                      type="date"
+                      value={declFields.conversionDate}
+                      onChange={(e) =>
+                        setDeclFields((prev) => ({ ...prev, conversionDate: e.target.value }))
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm focus:border-[#1666F5] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">
+                      Data de Baptismo
+                    </label>
+                    <input
+                      type="date"
+                      value={declFields.baptismDate}
+                      onChange={(e) =>
+                        setDeclFields((prev) => ({ ...prev, baptismDate: e.target.value }))
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm focus:border-[#1666F5] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">
+                      Data de Consagração
+                    </label>
+                    <input
+                      type="date"
+                      value={declFields.consecrationDate}
+                      onChange={(e) =>
+                        setDeclFields((prev) => ({ ...prev, consecrationDate: e.target.value }))
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm focus:border-[#1666F5] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-slate-700">
+                      Tipo de Cargo da Consagração
+                    </label>
+                    <input
+                      type="text"
+                      list="reports-consecration-roles"
+                      maxLength={80}
+                      placeholder="Ex: Diácono, Presbítero..."
+                      value={declFields.consecrationRole}
+                      onChange={(e) =>
+                        setDeclFields((prev) => ({ ...prev, consecrationRole: e.target.value }))
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm focus:border-[#1666F5] focus:outline-none"
+                    />
+                    {roles.length > 0 && (
+                      <datalist id="reports-consecration-roles">
+                        {roles.map((r) => (
+                          <option key={r} value={r} />
+                        ))}
+                      </datalist>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {docType === 'transferencia' && (
               <div className="sm:col-span-3 flex justify-end">
                 <button
@@ -364,16 +524,67 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({
                 )}
 
                 {docType === 'declaracao' && (
-                  <p>
-                    Declaramos que <strong className="text-slate-900">{selectedDocMember.fullName}</strong>,
-                    residente em {selectedDocMember.neighborhood}, Município de{' '}
-                    {selectedDocMember.municipality}, Província de {selectedDocMember.province}, é
-                    membro em plena comunhão nesta congregação desde{' '}
-                    <span className="font-mono">{formatDateAO(selectedDocMember.memberSince)}</span>,
-                    exercendo o cargo/ministério de <strong>{selectedDocMember.role}</strong>, com
-                    cartão de registo nº{' '}
-                    <span className="font-mono">{selectedDocMember.memberCode}</span>.
-                  </p>
+                  <>
+                    <p>
+                      Declaramos que{' '}
+                      <strong className="text-slate-900">{selectedDocMember.fullName}</strong>
+                      {declarationAddressClause}, é membro em plena comunhão nesta congregação desde{' '}
+                      <span className="font-mono tabular-nums">
+                        {formatDateAO(selectedDocMember.memberSince)}
+                      </span>
+                      , exercendo o cargo/ministério de <strong>{selectedDocMember.role}</strong>, com
+                      cartão de registo nº{' '}
+                      <span className="font-mono tabular-nums">{selectedDocMember.memberCode}</span>.
+                    </p>
+
+                    {(declFields.conversionDate ||
+                      declFields.baptismDate ||
+                      declFields.consecrationDate ||
+                      declFields.consecrationRole.trim()) && (
+                      <div className="rounded-lg border border-slate-200 bg-slate-50/50 p-4 print:bg-white">
+                        <p className="mb-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                          Registo Eclesiástico
+                        </p>
+                        <dl className="grid grid-cols-1 gap-x-8 gap-y-2.5 sm:grid-cols-2">
+                          {declFields.conversionDate && (
+                            <div className="flex items-baseline justify-between gap-3 border-b border-slate-200/70 pb-1.5">
+                              <dt className="text-xs text-slate-500">Data de Conversão</dt>
+                              <dd className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                                {formatDateAO(declFields.conversionDate)}
+                              </dd>
+                            </div>
+                          )}
+                          {declFields.baptismDate && (
+                            <div className="flex items-baseline justify-between gap-3 border-b border-slate-200/70 pb-1.5">
+                              <dt className="text-xs text-slate-500">Data de Baptismo</dt>
+                              <dd className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                                {formatDateAO(declFields.baptismDate)}
+                                {selectedDocMember.baptismPlace
+                                  ? ` · ${selectedDocMember.baptismPlace}`
+                                  : ''}
+                              </dd>
+                            </div>
+                          )}
+                          {declFields.consecrationDate && (
+                            <div className="flex items-baseline justify-between gap-3 border-b border-slate-200/70 pb-1.5">
+                              <dt className="text-xs text-slate-500">Data de Consagração</dt>
+                              <dd className="font-mono text-xs font-semibold text-slate-900 tabular-nums">
+                                {formatDateAO(declFields.consecrationDate)}
+                              </dd>
+                            </div>
+                          )}
+                          {declFields.consecrationRole.trim() && (
+                            <div className="flex items-baseline justify-between gap-3 border-b border-slate-200/70 pb-1.5">
+                              <dt className="text-xs text-slate-500">Cargo da Consagração</dt>
+                              <dd className="text-xs font-semibold text-slate-900">
+                                {declFields.consecrationRole.trim()}
+                              </dd>
+                            </div>
+                          )}
+                        </dl>
+                      </div>
+                    )}
+                  </>
                 )}
 
                 {docType === 'transferencia' && (

@@ -59,6 +59,8 @@ export default function App() {
     deleteOrganization,
     clearAuditLogs,
     updateProfile,
+    uploadOrgLogo,
+    removeOrgLogo,
     updateStructure,
     addMember,
     addMembersBulk,
@@ -479,6 +481,7 @@ export default function App() {
                 profile={data.profile}
                 transactions={data.transactions}
                 members={data.members}
+                roles={data.structure.roles}
                 canViewFinancialReports={
                   permDef.capabilities.manageFinance || permDef.level === 3
                 }
@@ -488,6 +491,8 @@ export default function App() {
                   permDef.level === 4 ||
                   permDef.level === 5
                 }
+                canManageMembers={permDef.capabilities.manageMembers}
+                onUpdateMember={updateMember}
               />
             )}
 
@@ -518,6 +523,8 @@ export default function App() {
                 onCreateOrganization={createOrganization}
                 onDeleteOrganization={deleteOrganization}
                 onSaveProfile={updateProfile}
+                onUploadOrgLogo={uploadOrgLogo}
+                onRemoveOrgLogo={removeOrgLogo}
                 onSaveStructure={updateStructure}
                 onAddUserToOrg={addUserToOrganization}
                 onUpdateUserInOrg={updateUserInOrganization}

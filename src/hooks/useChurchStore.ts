@@ -31,7 +31,7 @@ import { SEED_CHURCH_DATA, SEED_ORGANIZATIONS } from '../data/seedData';
 import { generateId } from '../utils/formatters';
 import { getUserPrimaryCredential } from '../utils/credentials';
 import { getPermissionDefinition, normalizeSystemRole } from '../utils/permissions';
-import { isSafeImageSrc } from '../utils/documentHeader';
+import { isSafeImageSrc, resolveDocumentHeader } from '../utils/documentHeader';
 import {
   formatSupabaseError,
   getSupabaseConfigIssue,
@@ -40,7 +40,9 @@ import {
 } from '../lib/supabase';
 import {
   hydrateFromSupabase,
+  migrateDataUrlLogoToStorage,
   OrgUserProvisionResult,
+  removeOrganizationLogo,
   resolveEmailForCredentialRemote,
   subscribeToSupabaseRealtime,
   SupabaseSyncResult,
@@ -69,6 +71,7 @@ import {
   syncUpsertSchedule,
   syncUpsertSupportTicket,
   syncUpsertTransaction,
+  uploadOrganizationLogo,
 } from '../services/supabaseSync';
 import {
   sanitizeText,
@@ -1025,10 +1028,115 @@ export function useChurchStore() {
       if (!authSession.isAuthenticated || authSession.permissionLevel !== 2) return;
       const updatedOrg: ChurchStoreData = { ...data, profile };
       updateActiveOrg((org) => ({ ...org, profile }));
-      syncUpsertOrganization(updatedOrg, authUser?.id).then(handleSyncOutcome);
+
+      const rawLogoUrl = profile.documentHeader?.logoUrl;
+      if (rawLogoUrl && rawLogoUrl.startsWith('data:image/')) {
+        migrateDataUrlLogoToStorage(data.id, rawLogoUrl).then((migratedUrl) => {
+          if (migratedUrl && migratedUrl !== rawLogoUrl) {
+            const migratedProfile: ChurchProfile = {
+              ...profile,
+              documentHeader: {
+                ...resolveDocumentHeader(profile),
+                logoUrl: migratedUrl,
+              },
+            };
+            const migratedOrg: ChurchStoreData = { ...data, profile: migratedProfile };
+            updateActiveOrg((org) => ({ ...org, profile: migratedProfile }));
+            syncUpsertOrganization(migratedOrg, authUser?.id).then(handleSyncOutcome);
+          } else {
+            syncUpsertOrganization(updatedOrg, authUser?.id).then(handleSyncOutcome);
+          }
+        });
+      } else {
+        syncUpsertOrganization(updatedOrg, authUser?.id).then(handleSyncOutcome);
+      }
     },
     [authSession, data, authUser, updateActiveOrg, handleSyncOutcome]
   );
+
+  const uploadOrgLogo = useCallback(
+    async (file: File): Promise<SupabaseSyncResult<{ publicUrl: string }>> => {
+      if (
+        !authSession.isAuthenticated ||
+        (authSession.permissionLevel !== 2 && authSession.permissionLevel !== 1)
+      ) {
+        return {
+          ok: false,
+          error: 'Apenas o Administrador Geral da Organização pode atualizar a logomarca.',
+        };
+      }
+      const uploadRes = await uploadOrganizationLogo(data.id, file);
+      if (!uploadRes.ok || !uploadRes.data) {
+        return { ok: false, error: uploadRes.error };
+      }
+
+      const publicUrl = uploadRes.data.publicUrl;
+      const currentHeader = resolveDocumentHeader(data.profile);
+      const nextProfile: ChurchProfile = {
+        ...data.profile,
+        documentHeader: {
+          ...currentHeader,
+          logoUrl: publicUrl,
+        },
+      };
+      const updatedOrg: ChurchStoreData = { ...data, profile: nextProfile };
+      updateActiveOrg((org) => ({ ...org, profile: nextProfile }));
+
+      const syncRes = await syncUpsertOrganization(updatedOrg, authUser?.id);
+      handleSyncOutcome(syncRes);
+      if (!syncRes.ok) {
+        return { ok: false, error: syncRes.error };
+      }
+
+      pushAudit(
+        'Atualização de Logomarca',
+        data.profile.name,
+        'Logomarca enviada e guardada no Supabase Storage.',
+        data.id
+      );
+
+      return { ok: true, data: { publicUrl } };
+    },
+    [authSession, data, authUser, updateActiveOrg, handleSyncOutcome, pushAudit]
+  );
+
+  const removeOrgLogo = useCallback(async (): Promise<SupabaseSyncResult> => {
+    if (
+      !authSession.isAuthenticated ||
+      (authSession.permissionLevel !== 2 && authSession.permissionLevel !== 1)
+    ) {
+      return {
+        ok: false,
+        error: 'Apenas o Administrador Geral da Organização pode remover a logomarca.',
+      };
+    }
+    const currentLogo = data.profile.documentHeader?.logoUrl;
+    const storageRes = await removeOrganizationLogo(data.id, currentLogo);
+
+    const currentHeader = resolveDocumentHeader(data.profile);
+    const nextProfile: ChurchProfile = {
+      ...data.profile,
+      documentHeader: {
+        ...currentHeader,
+        logoUrl: undefined,
+      },
+    };
+    const updatedOrg: ChurchStoreData = { ...data, profile: nextProfile };
+    updateActiveOrg((org) => ({ ...org, profile: nextProfile }));
+
+    const syncRes = await syncUpsertOrganization(updatedOrg, authUser?.id);
+    handleSyncOutcome(syncRes);
+
+    pushAudit(
+      'Remoção de Logomarca',
+      data.profile.name,
+      'Logomarca removida da organização e do Supabase Storage.',
+      data.id
+    );
+
+    if (!storageRes.ok) return storageRes;
+    return syncRes;
+  }, [authSession, data, authUser, updateActiveOrg, handleSyncOutcome, pushAudit]);
 
   const updateStructure = useCallback(
     (structure: OrganizationStructureConfig) => {
@@ -1657,6 +1765,8 @@ export function useChurchStore() {
     deleteOrganization,
     clearAuditLogs,
     updateProfile,
+    uploadOrgLogo,
+    removeOrgLogo,
     updateStructure,
     addMember,
     addMembersBulk,

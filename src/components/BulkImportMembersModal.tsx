@@ -173,7 +173,8 @@ export const BulkImportMembersModal: React.FC<BulkImportMembersModalProps> = ({
               </p>
               <p className="text-xs text-slate-600">
                 Preencha pelo menos a coluna <strong>Nome Completo *</strong>. Os demais campos
-                (telefone, género, cargo, congregação, situação batismal) são opcionais.
+                (telefone, género, cargo, congregação, data de conversão, baptismo, data e cargo de
+                consagração) são todos opcionais.
               </p>
             </div>
             <button

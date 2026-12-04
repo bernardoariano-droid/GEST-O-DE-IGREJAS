@@ -147,8 +147,8 @@ function mapOrgToDbRow(org: ChurchStoreData, ownerId?: string | null): DbOrganiz
   };
 }
 
-function mapMemberToDb(orgId: string, m: Member) {
-  return {
+function mapMemberToDb(orgId: string, m: Member, includeExtendedDates = true) {
+  const base = {
     id: m.id,
     organization_id: orgId,
     member_code: m.memberCode,
@@ -170,6 +170,20 @@ function mapMemberToDb(orgId: string, m: Member) {
     status: m.status,
     notes: m.notes ?? null,
   };
+  if (!includeExtendedDates) return base;
+  return {
+    ...base,
+    conversion_date: m.conversionDate ?? null,
+    consecration_date: m.consecrationDate ?? null,
+    consecration_role: m.consecrationRole ?? null,
+  };
+}
+
+function isMissingColumnError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: string }).code;
+  const msg = String((error as { message?: string }).message ?? '').toLowerCase();
+  return code === 'PGRST204' || code === '42703' || msg.includes('could not find the') && msg.includes('column');
 }
 
 function mapDbToMember(r: Record<string, unknown>): Member {
@@ -187,9 +201,12 @@ function mapDbToMember(r: Record<string, unknown>): Member {
     role: String(r.role ?? 'Membro'),
     memberCategory: r.member_category ? String(r.member_category) : undefined,
     congregationName: r.congregation_name ? String(r.congregation_name) : undefined,
+    conversionDate: r.conversion_date ? String(r.conversion_date) : undefined,
     baptismStatus: (r.baptism_status as Member['baptismStatus']) ?? 'Não Batizado',
     baptismDate: r.baptism_date ? String(r.baptism_date) : undefined,
     baptismPlace: r.baptism_place ? String(r.baptism_place) : undefined,
+    consecrationDate: r.consecration_date ? String(r.consecration_date) : undefined,
+    consecrationRole: r.consecration_role ? String(r.consecration_role) : undefined,
     memberSince: String(r.member_since ?? ''),
     status: (r.status as Member['status']) ?? 'Ativo',
     notes: r.notes ? String(r.notes) : undefined,
@@ -1060,11 +1077,19 @@ export async function hydrateFromSupabase(
     let migratedCount = 0;
     if (permDef.level === 2 && localMatchingOrg) {
       if (members.length === 0 && localMatchingOrg.members.length > 0) {
-        const { error } = await supabase
+        let { error } = await supabase
           .from('members')
-          .upsert(localMatchingOrg.members.map((m) => mapMemberToDb(orgId!, m)), {
+          .upsert(localMatchingOrg.members.map((m) => mapMemberToDb(orgId!, m, true)), {
             onConflict: 'id',
           });
+        if (error && isMissingColumnError(error)) {
+          const retry = await supabase
+            .from('members')
+            .upsert(localMatchingOrg.members.map((m) => mapMemberToDb(orgId!, m, false)), {
+              onConflict: 'id',
+            });
+          error = retry.error;
+        }
         if (!error) {
           members = localMatchingOrg.members;
           migratedCount += members.length;
@@ -1281,9 +1306,33 @@ export async function syncDeleteOrganization(orgId: string) {
   return execMutation(supabase.from('organizations').delete().eq('id', orgId));
 }
 
-export async function syncUpsertMember(orgId: string, member: Member) {
+export async function syncUpsertMember(orgId: string, member: Member): Promise<SupabaseSyncResult> {
   if (!supabase) return { ok: false, error: 'Supabase não configurado.' };
-  return execMutation(supabase.from('members').upsert(mapMemberToDb(orgId, member), { onConflict: 'id' }));
+  try {
+    let { error } = await supabase
+      .from('members')
+      .upsert(mapMemberToDb(orgId, member, true), { onConflict: 'id' });
+    if (error && isMissingColumnError(error)) {
+      const retry = await supabase
+        .from('members')
+        .upsert(mapMemberToDb(orgId, member, false), { onConflict: 'id' });
+      error = retry.error;
+    }
+    if (error) {
+      return {
+        ok: false,
+        error: formatSupabaseError(error),
+        schemaMissing: isSchemaMissingError(error),
+      };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: formatSupabaseError(err),
+      schemaMissing: isSchemaMissingError(err),
+    };
+  }
 }
 
 export async function syncUpsertMembersBatch(
@@ -1293,15 +1342,36 @@ export async function syncUpsertMembersBatch(
   if (!supabase) return { ok: false, error: 'Supabase não configurado.' };
   if (members.length === 0) return { ok: true };
   const chunkSize = 200;
+  let useExtended = true;
   for (let i = 0; i < members.length; i += chunkSize) {
     const chunk = members.slice(i, i + chunkSize);
-    const res = await execMutation(
-      supabase.from('members').upsert(
-        chunk.map((m) => mapMemberToDb(orgId, m)),
+    try {
+      let { error } = await supabase.from('members').upsert(
+        chunk.map((m) => mapMemberToDb(orgId, m, useExtended)),
         { onConflict: 'id' }
-      )
-    );
-    if (!res.ok) return res;
+      );
+      if (error && useExtended && isMissingColumnError(error)) {
+        useExtended = false;
+        const retry = await supabase.from('members').upsert(
+          chunk.map((m) => mapMemberToDb(orgId, m, false)),
+          { onConflict: 'id' }
+        );
+        error = retry.error;
+      }
+      if (error) {
+        return {
+          ok: false,
+          error: formatSupabaseError(error),
+          schemaMissing: isSchemaMissingError(error),
+        };
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        error: formatSupabaseError(err),
+        schemaMissing: isSchemaMissingError(err),
+      };
+    }
   }
   return { ok: true };
 }
@@ -1711,3 +1781,197 @@ export function resolveEmailForCredential(
   }
   return null;
 }
+
+// =============================================================================
+// SUPABASE STORAGE — ORGANIZATION LOGOS
+// =============================================================================
+
+export const ORGANIZATION_LOGOS_BUCKET = 'organization-logos';
+const MAX_LOGO_BYTES = 2 * 1024 * 1024; // 2 MB
+
+const LOGO_MIME_TO_EXT: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/webp': 'webp',
+  'image/svg+xml': 'svg',
+};
+
+function sanitizeStorageOrgSegment(orgId: string): string {
+  return orgId.trim().replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+export function extractLogoStoragePath(logoUrl?: string): string | null {
+  if (!logoUrl) return null;
+  const trimmed = logoUrl.trim();
+  const marker = `/storage/v1/object/public/${ORGANIZATION_LOGOS_BUCKET}/`;
+  const idx = trimmed.indexOf(marker);
+  if (idx === -1) return null;
+  const pathPart = trimmed.slice(idx + marker.length).split('?')[0];
+  return decodeURIComponent(pathPart);
+}
+
+export function isSupabaseStorageLogoUrl(logoUrl?: string): boolean {
+  return extractLogoStoragePath(logoUrl) !== null;
+}
+
+export async function uploadOrganizationLogo(
+  orgId: string,
+  file: File | Blob,
+  mimeTypeOverride?: string
+): Promise<SupabaseSyncResult<{ publicUrl: string; path: string }>> {
+  if (!supabase) {
+    return { ok: false, error: 'Cliente Supabase não configurado.' };
+  }
+
+  const safeOrgId = sanitizeStorageOrgSegment(orgId);
+  if (!safeOrgId) {
+    return { ok: false, error: 'Identificador da organização inválido.' };
+  }
+
+  const mimeType = (mimeTypeOverride || file.type || '').toLowerCase();
+  const ext = LOGO_MIME_TO_EXT[mimeType];
+  if (!ext) {
+    return { ok: false, error: 'Formato inválido. Use PNG, JPG, WEBP ou SVG.' };
+  }
+
+  if (file.size > MAX_LOGO_BYTES) {
+    return { ok: false, error: 'A logomarca não pode ultrapassar 2 MB.' };
+  }
+
+  const fileName = `logo-${Date.now()}.${ext}`;
+  const objectPath = `${safeOrgId}/${fileName}`;
+
+  try {
+    const { error: uploadErr } = await supabase.storage
+      .from(ORGANIZATION_LOGOS_BUCKET)
+      .upload(objectPath, file, {
+        cacheControl: '3600',
+        upsert: true,
+        contentType: mimeType,
+      });
+
+    if (uploadErr) {
+      const msg = (uploadErr.message ?? '').toLowerCase();
+      if (msg.includes('bucket') && msg.includes('not found')) {
+        return {
+          ok: false,
+          error:
+            'O bucket "organization-logos" ainda não existe no Supabase Storage. Execute o script supabase/schema.sql atualizado no SQL Editor do Supabase.',
+        };
+      }
+      return {
+        ok: false,
+        error: formatSupabaseError(uploadErr, 'Não foi possível enviar a logomarca para o Supabase Storage.'),
+      };
+    }
+
+    const { data: pubData } = supabase.storage
+      .from(ORGANIZATION_LOGOS_BUCKET)
+      .getPublicUrl(objectPath);
+
+    // Clean up older logos in this organization's folder (non-blocking)
+    try {
+      const { data: existingFiles } = await supabase.storage
+        .from(ORGANIZATION_LOGOS_BUCKET)
+        .list(safeOrgId, { limit: 50 });
+      if (existingFiles && existingFiles.length > 0) {
+        const stalePaths = existingFiles
+          .filter((item) => item.name && item.name !== fileName)
+          .map((item) => `${safeOrgId}/${item.name}`);
+        if (stalePaths.length > 0) {
+          await supabase.storage.from(ORGANIZATION_LOGOS_BUCKET).remove(stalePaths);
+        }
+      }
+    } catch {
+      // Ignore cleanup errors if list/remove is restricted
+    }
+
+    return {
+      ok: true,
+      data: {
+        publicUrl: pubData.publicUrl,
+        path: objectPath,
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: formatSupabaseError(err, 'Erro ao enviar logomarca para o Supabase Storage.'),
+    };
+  }
+}
+
+export async function removeOrganizationLogo(
+  orgId: string,
+  currentLogoUrl?: string
+): Promise<SupabaseSyncResult> {
+  if (!supabase) {
+    return { ok: false, error: 'Cliente Supabase não configurado.' };
+  }
+  const safeOrgId = sanitizeStorageOrgSegment(orgId);
+  if (!safeOrgId) return { ok: true };
+
+  try {
+    const pathsToDelete = new Set<string>();
+    const extracted = extractLogoStoragePath(currentLogoUrl);
+    if (extracted && extracted.startsWith(`${safeOrgId}/`)) {
+      pathsToDelete.add(extracted);
+    }
+
+    const { data: listed } = await supabase.storage
+      .from(ORGANIZATION_LOGOS_BUCKET)
+      .list(safeOrgId, { limit: 50 });
+    if (listed) {
+      for (const item of listed) {
+        if (item.name) pathsToDelete.add(`${safeOrgId}/${item.name}`);
+      }
+    }
+
+    if (pathsToDelete.size > 0) {
+      const { error } = await supabase.storage
+        .from(ORGANIZATION_LOGOS_BUCKET)
+        .remove(Array.from(pathsToDelete));
+      if (error) {
+        return { ok: false, error: formatSupabaseError(error) };
+      }
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: formatSupabaseError(err) };
+  }
+}
+
+export async function migrateDataUrlLogoToStorage(
+  orgId: string,
+  logoUrl?: string
+): Promise<string | undefined> {
+  if (!logoUrl) return undefined;
+  const trimmed = logoUrl.trim();
+  if (!trimmed.startsWith('data:image/')) {
+    return trimmed;
+  }
+
+  const match = /^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/.exec(trimmed);
+  if (!match) return trimmed;
+
+  const mimeType = match[1].toLowerCase();
+  if (!LOGO_MIME_TO_EXT[mimeType]) return trimmed;
+
+  try {
+    const byteCharacters = atob(match[2]);
+    const byteNumbers = new Uint8Array(byteCharacters.length);
+    for (let i = 0; i < byteCharacters.length; i += 1) {
+      byteNumbers[i] = byteCharacters.charCodeAt(i);
+    }
+    const blob = new Blob([byteNumbers], { type: mimeType });
+    const uploaded = await uploadOrganizationLogo(orgId, blob, mimeType);
+    if (uploaded.ok && uploaded.data?.publicUrl) {
+      return uploaded.data.publicUrl;
+    }
+  } catch {
+    // Keep existing value if migration fails (e.g., bucket not yet created)
+  }
+  return trimmed;
+}
+

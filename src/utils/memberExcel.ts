@@ -156,9 +156,12 @@ export async function downloadMembersExcelTemplate(org: ChurchStoreData): Promis
     { value: 'Cargo / Função', ...headerStyle },
     { value: 'Categoria de Membro', ...headerStyle },
     { value: 'Unidade / Congregação', ...headerStyle },
+    { value: 'Data de Conversão', ...headerStyle },
     { value: 'Situação Batismal', ...headerStyle },
-    { value: 'Data do Baptismo', ...headerStyle },
+    { value: 'Data de Baptismo', ...headerStyle },
     { value: 'Local do Baptismo', ...headerStyle },
+    { value: 'Data de Consagração', ...headerStyle },
+    { value: 'Tipo de Cargo da Consagração', ...headerStyle },
     { value: 'Membro Desde', ...headerStyle },
     { value: 'Estado', ...headerStyle },
     { value: 'Observações', ...headerStyle },
@@ -177,9 +180,12 @@ export async function downloadMembersExcelTemplate(org: ChurchStoreData): Promis
     { value: defaultRole, textColor: '#475569' },
     { value: defaultCategory, textColor: '#475569' },
     { value: defaultCongregation, textColor: '#475569' },
+    { value: '2017-03-12', textColor: '#475569' },
     { value: 'Batizado', textColor: '#475569' },
     { value: '2018-08-20', textColor: '#475569' },
     { value: defaultCongregation, textColor: '#475569' },
+    { value: '2022-11-06', textColor: '#475569' },
+    { value: 'Diaconisa', textColor: '#475569' },
     { value: today, textColor: '#475569' },
     { value: 'Ativo', textColor: '#475569' },
     { value: 'Linha de exemplo — substitua ou adicione novos fiéis abaixo', textColor: '#475569' },
@@ -248,9 +254,34 @@ export async function downloadMembersExcelTemplate(org: ChurchStoreData): Promis
       { value: `Unidades: ${congregationList.join(', ')}` },
     ],
     [
+      { value: 'Data de Conversão' },
+      { value: 'Opcional' },
+      { value: 'AAAA-MM-DD ou DD/MM/AAAA (ou formato de data do Excel). Exibido na Declaração Oficial se preenchido.' },
+    ],
+    [
       { value: 'Situação Batismal' },
       { value: 'Opcional' },
-      { value: 'Batizado | Em Preparação | Não Batizado (padrão: Não Batizado)' },
+      { value: 'Batizado | Em Preparação | Não Batizado (padrão: Não Batizado; se indicar Data de Baptismo, assume Batizado)' },
+    ],
+    [
+      { value: 'Data de Baptismo' },
+      { value: 'Opcional' },
+      { value: 'AAAA-MM-DD ou DD/MM/AAAA (ou formato de data do Excel). Exibido na Declaração Oficial se preenchido.' },
+    ],
+    [
+      { value: 'Local do Baptismo' },
+      { value: 'Opcional' },
+      { value: 'Congregação ou local onde o fiel foi batizado.' },
+    ],
+    [
+      { value: 'Data de Consagração' },
+      { value: 'Opcional' },
+      { value: 'AAAA-MM-DD ou DD/MM/AAAA (ou formato de data do Excel). Exibido na Declaração Oficial se preenchido.' },
+    ],
+    [
+      { value: 'Tipo de Cargo da Consagração' },
+      { value: 'Opcional' },
+      { value: `Ex: Diácono, Diaconisa, Evangelista, Presbítero, Pastor. Cargos da igreja: ${org.structure.roles.join(', ')}` },
     ],
     [
       { value: 'Estado' },
@@ -276,9 +307,12 @@ export async function downloadMembersExcelTemplate(org: ChurchStoreData): Promis
         { width: 20 },
         { width: 22 },
         { width: 26 },
+        { width: 18 },
         { width: 20 },
         { width: 18 },
         { width: 22 },
+        { width: 20 },
+        { width: 28 },
         { width: 16 },
         { width: 14 },
         { width: 36 },
@@ -288,7 +322,7 @@ export async function downloadMembersExcelTemplate(org: ChurchStoreData): Promis
     {
       sheet: 'Instrucoes',
       stickyRowsCount: 1,
-      columns: [{ width: 28 }, { width: 18 }, { width: 68 }],
+      columns: [{ width: 30 }, { width: 18 }, { width: 74 }],
       data: infoSheetData,
     },
   ];
@@ -313,9 +347,12 @@ type FieldKey =
   | 'role'
   | 'memberCategory'
   | 'congregationName'
+  | 'conversionDate'
   | 'baptismStatus'
   | 'baptismDate'
   | 'baptismPlace'
+  | 'consecrationDate'
+  | 'consecrationRole'
   | 'memberSince'
   | 'status'
   | 'notes';
@@ -339,6 +376,21 @@ function matchHeaderToField(header: string): FieldKey | null {
     return 'neighborhood';
   }
   if (header.includes('estado civil')) return 'maritalStatus';
+  if (
+    (header.includes('consagrac') || header.includes('consagrad') || header.includes('ordenac')) &&
+    (header.includes('cargo') ||
+      header.includes('tipo') ||
+      header.includes('funcao') ||
+      header.includes('ministerio'))
+  ) {
+    return 'consecrationRole';
+  }
+  if (header.includes('consagrac') || header.includes('ordenac')) {
+    return 'consecrationDate';
+  }
+  if (header.includes('conversao') || header.includes('convertid')) {
+    return 'conversionDate';
+  }
   if (header.includes('cargo') || header.includes('funcao')) return 'role';
   if (header.includes('categoria')) return 'memberCategory';
   if (
@@ -352,10 +404,22 @@ function matchHeaderToField(header: string): FieldKey | null {
   if (header.includes('situacao batismal') || header.includes('situacao baptis')) {
     return 'baptismStatus';
   }
-  if (header.includes('data do baptismo') || header.includes('data do batismo')) {
+  if (
+    header.includes('data do baptismo') ||
+    header.includes('data de baptismo') ||
+    header.includes('data do batismo') ||
+    header.includes('data de batismo') ||
+    header === 'baptismo' ||
+    header === 'batismo'
+  ) {
     return 'baptismDate';
   }
-  if (header.includes('local do baptismo') || header.includes('local do batismo')) {
+  if (
+    header.includes('local do baptismo') ||
+    header.includes('local de baptismo') ||
+    header.includes('local do batismo') ||
+    header.includes('local de batismo')
+  ) {
     return 'baptismPlace';
   }
   if (header.includes('membro desde') || header.includes('data de admissao')) {
@@ -494,8 +558,11 @@ export async function parseMembersExcelFile(
       existingCodes.add(finalCode.toUpperCase());
     }
 
+    const conversionDate = toIsoDate(rawValues.conversionDate);
     const baptismDate = toIsoDate(rawValues.baptismDate);
     const baptismStatus = parseBaptismStatus(rawValues.baptismStatus, baptismDate);
+    const consecrationDate = toIsoDate(rawValues.consecrationDate);
+    const consecrationRole = sanitizeText(String(rawValues.consecrationRole ?? ''), 80);
     const birthDate = toIsoDate(rawValues.birthDate);
     const memberSince = toIsoDate(rawValues.memberSince) || today;
 
@@ -523,12 +590,15 @@ export async function parseMembersExcelFile(
       role: roleText || defaultRole,
       memberCategory: categoryText || defaultCategory,
       congregationName: congregationText || defaultCongregation,
+      conversionDate: conversionDate || undefined,
       baptismStatus,
       baptismDate: baptismStatus === 'Batizado' && baptismDate ? baptismDate : undefined,
       baptismPlace:
         baptismStatus === 'Batizado'
           ? sanitizeText(String(rawValues.baptismPlace ?? ''), 120) || undefined
           : undefined,
+      consecrationDate: consecrationDate || undefined,
+      consecrationRole: consecrationRole || undefined,
       memberSince,
       status: parseMemberStatus(rawValues.status),
       notes: sanitizeText(String(rawValues.notes ?? ''), 500) || undefined,

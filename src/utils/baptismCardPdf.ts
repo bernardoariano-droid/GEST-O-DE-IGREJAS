@@ -43,6 +43,22 @@ function sanitizeFileSlug(text: string): string {
 async function loadLogoAsPng(src?: string): Promise<LoadedLogoAsset | null> {
   if (!src || !isSafeImageSrc(src)) return null;
 
+  let resolvedSrc = src;
+  let objectUrlToRevoke: string | null = null;
+
+  if (/^https?:\/\//i.test(src)) {
+    try {
+      const resp = await fetch(src, { mode: 'cors' });
+      if (resp.ok) {
+        const blob = await resp.blob();
+        objectUrlToRevoke = URL.createObjectURL(blob);
+        resolvedSrc = objectUrlToRevoke;
+      }
+    } catch {
+      // Fallback to direct Image loading below
+    }
+  }
+
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -51,10 +67,13 @@ async function loadLogoAsPng(src?: string): Promise<LoadedLogoAsset | null> {
     const finish = (result: LoadedLogoAsset | null) => {
       if (settled) return;
       settled = true;
+      if (objectUrlToRevoke) {
+        URL.revokeObjectURL(objectUrlToRevoke);
+      }
       resolve(result);
     };
 
-    const timer = window.setTimeout(() => finish(null), 3500);
+    const timer = window.setTimeout(() => finish(null), 4000);
 
     img.onload = () => {
       window.clearTimeout(timer);
@@ -87,7 +106,7 @@ async function loadLogoAsPng(src?: string): Promise<LoadedLogoAsset | null> {
       finish(null);
     };
 
-    img.src = src;
+    img.src = resolvedSrc;
   });
 }
 

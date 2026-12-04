@@ -22,6 +22,7 @@ import {
   AlignCenter,
   AlignLeft,
   RotateCw,
+  Loader2,
 } from 'lucide-react';
 import {
   ANGOLA_PROVINCES,
@@ -55,7 +56,11 @@ import {
   isSafeImageSrc,
   resolveDocumentHeader,
 } from '../utils/documentHeader';
-import { OrgUserProvisionResult, SupabaseSyncResult } from '../services/supabaseSync';
+import {
+  isSupabaseStorageLogoUrl,
+  OrgUserProvisionResult,
+  SupabaseSyncResult,
+} from '../services/supabaseSync';
 
 interface SettingsUsersPageProps {
   sessionMode: SessionMode;
@@ -72,6 +77,8 @@ interface SettingsUsersPageProps {
   onCreateOrganization: (input: CreateOrganizationInput) => void;
   onDeleteOrganization: (orgId: string) => void;
   onSaveProfile: (profile: ChurchProfile) => void;
+  onUploadOrgLogo?: (file: File) => Promise<SupabaseSyncResult<{ publicUrl: string }>>;
+  onRemoveOrgLogo?: () => Promise<SupabaseSyncResult>;
   onSaveStructure: (structure: OrganizationStructureConfig) => void;
   onAddUserToOrg: (
     orgId: string,
@@ -104,6 +111,8 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
   onCreateOrganization,
   onDeleteOrganization,
   onSaveProfile,
+  onUploadOrgLogo,
+  onRemoveOrgLogo,
   onSaveStructure,
   onAddUserToOrg,
   onUpdateUserInOrg,
@@ -128,6 +137,7 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
 
   const [feedback, setFeedback] = useState<string | null>(null);
   const [logoError, setLogoError] = useState<string | null>(null);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const logoInputRef = useRef<HTMLInputElement>(null);
@@ -501,10 +511,12 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
     });
   }
 
-  function handleLogoUpload(e: React.ChangeEvent<HTMLInputElement>) {
+  async function handleLogoUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setLogoError(null);
+
     const allowedTypes = [
       'image/png',
       'image/jpeg',
@@ -514,14 +526,29 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
     ];
     if (!allowedTypes.includes(file.type)) {
       setLogoError('Formato inválido. Use PNG, JPG, WEBP ou SVG.');
-      e.target.value = '';
       return;
     }
-    if (file.size > 1.5 * 1024 * 1024) {
-      setLogoError('A logomarca não pode ultrapassar 1,5 MB.');
-      e.target.value = '';
+    if (file.size > 2 * 1024 * 1024) {
+      setLogoError('A logomarca não pode ultrapassar 2 MB.');
       return;
     }
+
+    if (onUploadOrgLogo) {
+      setUploadingLogo(true);
+      try {
+        const res = await onUploadOrgLogo(file);
+        if (!res.ok || !res.data?.publicUrl) {
+          setLogoError(res.error ?? 'Não foi possível enviar a logomarca para o Supabase Storage.');
+          return;
+        }
+        updateHeaderField({ logoUrl: res.data.publicUrl });
+        showToast('Logomarca guardada no Supabase Storage e aplicada aos documentos.');
+      } finally {
+        setUploadingLogo(false);
+      }
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = () => {
       const result = String(reader.result ?? '');
@@ -532,7 +559,24 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
       }
     };
     reader.readAsDataURL(file);
-    e.target.value = '';
+  }
+
+  async function handleRemoveLogo() {
+    setLogoError(null);
+    updateHeaderField({ logoUrl: undefined });
+    if (onRemoveOrgLogo) {
+      setUploadingLogo(true);
+      try {
+        const res = await onRemoveOrgLogo();
+        if (!res.ok) {
+          setLogoError(res.error ?? 'Logomarca removida localmente, mas falhou ao apagar no Storage.');
+        } else {
+          showToast('Logomarca removida do Supabase Storage.');
+        }
+      } finally {
+        setUploadingLogo(false);
+      }
+    }
   }
 
   function handleHeaderLineChange(index: number, value: string) {
@@ -1465,20 +1509,23 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
+                        disabled={uploadingLogo}
                         onClick={() => logoInputRef.current?.click()}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#1666F5] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0F54D6] whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#1666F5] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0F54D6] disabled:opacity-60 whitespace-nowrap shrink-0"
                       >
-                        <Upload className="h-3.5 w-3.5" />
-                        Carregar Logomarca
+                        {uploadingLogo ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="h-3.5 w-3.5" />
+                        )}
+                        {uploadingLogo ? 'A enviar...' : 'Carregar Logomarca'}
                       </button>
                       {profileForm.documentHeader?.logoUrl && (
                         <button
                           type="button"
-                          onClick={() => {
-                            updateHeaderField({ logoUrl: undefined });
-                            setLogoError(null);
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 whitespace-nowrap shrink-0"
+                          disabled={uploadingLogo}
+                          onClick={handleRemoveLogo}
+                          className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-60 whitespace-nowrap shrink-0"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           Remover
@@ -1486,8 +1533,14 @@ export const SettingsUsersPage: React.FC<SettingsUsersPageProps> = ({
                       )}
                     </div>
                     <p className="text-[11px] text-slate-500">
-                      PNG, JPG, WEBP ou SVG (máx. 1,5 MB).
+                      PNG, JPG, WEBP ou SVG (máx. 2 MB) · Guardado no Supabase Storage.
                     </p>
+                    {isSupabaseStorageLogoUrl(profileForm.documentHeader?.logoUrl) && (
+                      <p className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                        <CheckCircle2 className="h-3 w-3 shrink-0" />
+                        Armazenada no Supabase Storage
+                      </p>
+                    )}
                     <input
                       ref={logoInputRef}
                       type="file"

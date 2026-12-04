@@ -84,9 +84,12 @@ CREATE TABLE IF NOT EXISTS public.members (
   role TEXT NOT NULL DEFAULT 'Membro',
   member_category TEXT,
   congregation_name TEXT,
+  conversion_date TEXT,
   baptism_status TEXT NOT NULL CHECK (baptism_status IN ('Batizado', 'Não Batizado', 'Em Preparação')),
   baptism_date TEXT,
   baptism_place TEXT,
+  consecration_date TEXT,
+  consecration_role TEXT,
   member_since TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'Ativo' CHECK (status IN ('Ativo', 'Afastado', 'Transferido')),
   notes TEXT,
@@ -280,6 +283,10 @@ ALTER TABLE public.organization_users ADD COLUMN IF NOT EXISTS municipality_scop
 ALTER TABLE public.organization_users ADD COLUMN IF NOT EXISTS department_scope TEXT;
 ALTER TABLE public.organization_users ADD COLUMN IF NOT EXISTS member_id TEXT;
 ALTER TABLE public.organization_users ADD COLUMN IF NOT EXISTS custom_permissions JSONB;
+
+ALTER TABLE public.members ADD COLUMN IF NOT EXISTS conversion_date TEXT;
+ALTER TABLE public.members ADD COLUMN IF NOT EXISTS consecration_date TEXT;
+ALTER TABLE public.members ADD COLUMN IF NOT EXISTS consecration_role TEXT;
 
 -- 2. FUNÇÕES AUXILIARES DE SEGURANÇA (SECURITY DEFINER)
 CREATE OR REPLACE FUNCTION public.current_user_org_id()
@@ -617,6 +624,65 @@ BEGIN
   WHERE id = matched_org_user.id AND auth_user_id IS DISTINCT FROM uid;
 
   RETURN TRUE;
+END;
+$$;
+
+-- Função administrativa (exclusiva do SQL Editor / postgres) para promover ou criar perfil de Super Administrador
+CREATE OR REPLACE FUNCTION public.promote_super_admin(target_email TEXT)
+RETURNS TEXT
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth
+AS $$
+DECLARE
+  clean_email TEXT;
+  target_user RECORD;
+BEGIN
+  clean_email := lower(trim(COALESCE(target_email, '')));
+  IF clean_email = '' THEN
+    RAISE EXCEPTION 'Informe um e-mail válido.';
+  END IF;
+
+  SELECT id, email, raw_user_meta_data INTO target_user
+  FROM auth.users
+  WHERE lower(trim(COALESCE(email, ''))) = clean_email
+  ORDER BY created_at DESC
+  LIMIT 1;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Utilizador "%" não encontrado em auth.users. Crie primeiro a conta em Authentication -> Users ou no ecrã Criar Conta.', clean_email;
+  END IF;
+
+  UPDATE auth.users
+  SET email_confirmed_at = COALESCE(email_confirmed_at, NOW())
+  WHERE id = target_user.id;
+
+  DELETE FROM public.organizations o
+  WHERE o.owner_id = target_user.id
+    AND o.name = 'Minha Igreja'
+    AND NOT EXISTS (SELECT 1 FROM public.members m WHERE m.organization_id = o.id)
+    AND NOT EXISTS (SELECT 1 FROM public.financial_transactions f WHERE f.organization_id = o.id);
+
+  INSERT INTO public.user_profiles (
+    id, organization_id, full_name, email, role, congregation, status, last_access
+  ) VALUES (
+    target_user.id,
+    NULL,
+    COALESCE(NULLIF(trim(target_user.raw_user_meta_data->>'full_name'), ''), 'Super Administrador'),
+    target_user.email,
+    'Super Administrador da Plataforma',
+    'Administração da Plataforma',
+    'Ativo',
+    to_char(NOW(), 'YYYY-MM-DD')
+  )
+  ON CONFLICT (id) DO UPDATE SET
+    organization_id = NULL,
+    role = 'Super Administrador da Plataforma',
+    congregation = 'Administração da Plataforma',
+    status = 'Ativo',
+    last_access = to_char(NOW(), 'YYYY-MM-DD');
+
+  RETURN 'Super Administrador configurado para: ' || target_user.email;
 END;
 $$;
 
@@ -1036,6 +1102,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authentic
 GRANT EXECUTE ON FUNCTION public.resolve_login_email(TEXT) TO anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.sync_my_org_profile() TO authenticated;
 GRANT EXECUTE ON FUNCTION public.has_org_permission(TEXT, TEXT[], TEXT) TO authenticated;
+REVOKE ALL ON FUNCTION public.promote_super_admin(TEXT) FROM PUBLIC, anon, authenticated;
 
 -- 6. ATIVAR REALTIME EM TODAS AS TABELAS SINCRONIZADAS
 DO $$
@@ -1066,3 +1133,95 @@ BEGIN
     END;
   END LOOP;
 END $$;
+
+-- 7. SUPABASE STORAGE — LOGOMARCAS DAS ORGANIZAÇÕES (BUCKET & RLS)
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+  'organization-logos',
+  'organization-logos',
+  TRUE,
+  2097152,
+  ARRAY['image/png', 'image/jpeg', 'image/webp', 'image/svg+xml']
+)
+ON CONFLICT (id) DO UPDATE SET
+  public = EXCLUDED.public,
+  file_size_limit = EXCLUDED.file_size_limit,
+  allowed_mime_types = EXCLUDED.allowed_mime_types;
+
+DROP POLICY IF EXISTS logos_public_read ON storage.objects;
+CREATE POLICY logos_public_read ON storage.objects FOR SELECT
+  USING (bucket_id = 'organization-logos');
+
+DROP POLICY IF EXISTS logos_org_insert ON storage.objects;
+CREATE POLICY logos_org_insert ON storage.objects FOR INSERT
+  WITH CHECK (
+    bucket_id = 'organization-logos'
+    AND auth.uid() IS NOT NULL
+    AND (
+      public.is_super_admin()
+      OR public.has_org_role(
+        (storage.foldername(name))[1],
+        ARRAY['Administrador Geral da Organização']
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.organizations o
+        WHERE o.id = (storage.foldername(name))[1]
+          AND o.owner_id = auth.uid()
+      )
+    )
+  );
+
+DROP POLICY IF EXISTS logos_org_update ON storage.objects;
+CREATE POLICY logos_org_update ON storage.objects FOR UPDATE
+  USING (
+    bucket_id = 'organization-logos'
+    AND auth.uid() IS NOT NULL
+    AND (
+      public.is_super_admin()
+      OR public.has_org_role(
+        (storage.foldername(name))[1],
+        ARRAY['Administrador Geral da Organização']
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.organizations o
+        WHERE o.id = (storage.foldername(name))[1]
+          AND o.owner_id = auth.uid()
+      )
+    )
+  )
+  WITH CHECK (
+    bucket_id = 'organization-logos'
+    AND auth.uid() IS NOT NULL
+    AND (
+      public.is_super_admin()
+      OR public.has_org_role(
+        (storage.foldername(name))[1],
+        ARRAY['Administrador Geral da Organização']
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.organizations o
+        WHERE o.id = (storage.foldername(name))[1]
+          AND o.owner_id = auth.uid()
+      )
+    )
+  );
+
+DROP POLICY IF EXISTS logos_org_delete ON storage.objects;
+CREATE POLICY logos_org_delete ON storage.objects FOR DELETE
+  USING (
+    bucket_id = 'organization-logos'
+    AND auth.uid() IS NOT NULL
+    AND (
+      public.is_super_admin()
+      OR public.has_org_role(
+        (storage.foldername(name))[1],
+        ARRAY['Administrador Geral da Organização']
+      )
+      OR EXISTS (
+        SELECT 1 FROM public.organizations o
+        WHERE o.id = (storage.foldername(name))[1]
+          AND o.owner_id = auth.uid()
+      )
+    )
+  );
+
